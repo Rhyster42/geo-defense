@@ -1,0 +1,106 @@
+package main
+
+import "core:math/rand"
+
+Game_State :: enum {
+	Playing,
+	Game_Over,
+}
+
+Game :: struct {
+	state:       Game_State,
+	money:       int,
+	lives:       int,
+	wave:        int,
+	wave_active: bool,
+	queue:       [dynamic]Enemy_Kind,
+	queue_idx:   int,
+	spawn_timer: f32,
+	spawn_gap:   f32,
+	next_id:     int,
+	speed:       f32,
+	time:        f32,
+	leak_flash:  f32,
+	enemies:     [dynamic]Enemy,
+	towers:      [dynamic]Tower,
+	projectiles: [dynamic]Projectile,
+	particles:   [dynamic]Particle,
+	selected:    int,
+	placing:     bool,
+	place_kind:  Tower_Kind,
+}
+
+g: Game
+
+reset_game :: proc() {
+	clear(&g.enemies)
+	clear(&g.towers)
+	clear(&g.projectiles)
+	clear(&g.particles)
+	clear(&g.queue)
+	g.state = .Playing
+	g.money = 120
+	g.lives = 20
+	g.wave = 0
+	g.wave_active = false
+	g.queue_idx = 0
+	g.speed = 1
+	g.selected = -1
+	g.placing = false
+	g.leak_flash = 0
+}
+
+start_wave :: proc() {
+	g.wave += 1
+	w := g.wave
+	clear(&g.queue)
+	g.queue_idx = 0
+	count := 6 + w * 3
+	for _ in 0 ..< count {
+		k := Enemy_Kind.Square
+		r := rand.float32()
+		if w >= 4 && r < 0.2 {
+			k = .Hexagon
+		} else if w >= 2 && r < 0.5 {
+			k = .Triangle
+		}
+		append(&g.queue, k)
+	}
+	g.spawn_gap = max(0.25, 0.9 - f32(w) * 0.04)
+	g.spawn_timer = 0
+	g.wave_active = true
+}
+
+update :: proc(dt: f32) {
+	g.time += dt
+	g.leak_flash = max(0, g.leak_flash - dt)
+	if g.state != .Playing {
+		update_particles(dt)
+		return
+	}
+
+	if g.wave_active && g.queue_idx < len(g.queue) {
+		g.spawn_timer -= dt
+		if g.spawn_timer <= 0 {
+			spawn_enemy(g.queue[g.queue_idx])
+			g.queue_idx += 1
+			g.spawn_timer = g.spawn_gap
+		}
+	}
+
+	for &e in g.enemies {e.slow = 1}
+	update_towers(dt)
+	update_enemies(dt)
+	update_projectiles(dt)
+	update_particles(dt)
+	cleanup_enemies()
+
+	if g.wave_active && g.queue_idx >= len(g.queue) && len(g.enemies) == 0 {
+		g.wave_active = false
+		g.money += 20 + g.wave * 5
+	}
+	if g.lives <= 0 {
+		g.lives = 0
+		g.state = .Game_Over
+	}
+}
