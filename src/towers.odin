@@ -11,7 +11,7 @@ Tower_Kind :: enum {
 
 Tower :: struct {
 	kind:     Tower_Kind,
-	cell:     [2]int,
+	vert:     [2]int, // grid intersection the tower sits on
 	level:    int,
 	cooldown: f32,
 	rot:      f32,
@@ -80,21 +80,23 @@ upgrade_cost :: proc(t: Tower) -> int {
 	return int(f32(tower_cost(t.kind)) * f32(t.level) * 0.8)
 }
 
-tower_at :: proc(c: [2]int) -> int {
+tower_at :: proc(v: [2]int) -> int {
 	for t, i in g.towers {
-		if t.cell == c {return i}
+		if t.vert == v {return i}
 	}
 	return -1
 }
 
-can_build :: proc(c: [2]int) -> bool {
-	return in_grid(c) && !path_cells[c.x][c.y] && tower_at(c) < 0
+// Towers sit on intersections, so they never block enemies; only walls do.
+// Building is only allowed between waves.
+can_build :: proc(v: [2]int) -> bool {
+	return !g.wave_active && in_verts(v) && tower_at(v) < 0
 }
 
 update_towers :: proc(dt: f32) {
 	for &t in g.towers {
 		st := tower_stats(t.kind, t.level)
-		pos := cell_center(t.cell)
+		pos := vertex_pos(t.vert)
 		t.flash = max(0, t.flash - dt)
 
 		best: ^Enemy
@@ -128,7 +130,7 @@ update_towers :: proc(dt: f32) {
 			t.flash = 0.12
 			dir := rl.Vector2Normalize(d)
 			p := Projectile{
-				pos = pos + dir * 24,
+				pos = pos + dir * 18,
 				target_id = best.id,
 				dmg = st.dmg,
 				splash = st.splash,

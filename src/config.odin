@@ -8,16 +8,31 @@ ROWS :: 10
 HUD_H :: 80
 PANEL_W :: 256
 GRID_W :: COLS * TILE
-SCREEN_W :: GRID_W + PANEL_W
-SCREEN_H :: ROWS * TILE + HUD_H
+GRID_H :: ROWS * TILE
+// Half-tile margin around the board so towers on the border intersections fit.
+MARGIN :: TILE / 2
+BOARD_X :: MARGIN
+BOARD_Y :: HUD_H + MARGIN
+FIELD_W :: GRID_W + 2 * MARGIN
+FIELD_H :: GRID_H + 2 * MARGIN
+SCREEN_W :: FIELD_W + PANEL_W
+SCREEN_H :: HUD_H + FIELD_H
+
+// Pointer distance (px) from an intersection that counts as touching its tower.
+TOWER_HIT :: 26
+// Pointer distance (px) from a wall line that counts as touching the wall.
+WALL_HIT :: 14
 
 Vec2 :: rl.Vector2
 
 COL_BG :: rl.Color{12, 12, 32, 255}
 COL_PANEL :: rl.Color{18, 18, 44, 255}
 COL_GRID :: rl.Color{34, 34, 74, 255}
+COL_SOCKET :: rl.Color{70, 70, 130, 255}
 COL_PATH :: rl.Color{40, 30, 70, 255}
 COL_PATH_EDGE :: rl.Color{120, 70, 200, 255}
+COL_WALL :: rl.Color{200, 160, 255, 255}
+COL_SPAWN :: rl.Color{255, 90, 200, 255}
 COL_TEXT :: rl.Color{225, 230, 255, 255}
 COL_DIM :: rl.Color{130, 135, 175, 255}
 COL_GOLD :: rl.Color{255, 220, 70, 255}

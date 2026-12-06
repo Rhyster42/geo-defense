@@ -3,28 +3,34 @@ package main
 import "core:math"
 import rl "vendor:raylib"
 
+dir_vec :: proc(d: [2]int) -> Vec2 {
+	return {f32(d.x), f32(d.y)}
+}
+
+// Towers sit on grid corners, and enemies pass 32px from them when crossing
+// an edge, so shapes are kept to roughly an 18-20px radius.
 draw_tower_shape :: proc(kind: Tower_Kind, pos: Vec2, rot: f32, alpha: f32, flash: f32) {
 	col := tower_color(kind)
-	rl.DrawCircleV(pos, 30, rl.Fade(col, 0.10 * alpha))
+	rl.DrawCircleV(pos, 24, rl.Fade(col, 0.10 * alpha))
 	switch kind {
 	case .Pulse:
-		r := 22 + flash * 20
+		r := 17 + flash * 16
 		rl.DrawPoly(pos, 3, r, rot, rl.Fade(col, 0.25 * alpha))
 		rl.DrawPolyLinesEx(pos, 3, r, rot, 3, rl.Fade(col, alpha))
-		rl.DrawCircleV(pos, 5, rl.Fade(rl.WHITE, alpha))
-	case .Frost:
-		rl.DrawPoly(pos, 6, 24, rot, rl.Fade(col, 0.2 * alpha))
-		rl.DrawPolyLinesEx(pos, 6, 24, rot, 3, rl.Fade(col, alpha))
-		rl.DrawPolyLinesEx(pos, 3, 12, -rot * 2, 2, rl.Fade(col, alpha))
 		rl.DrawCircleV(pos, 4, rl.Fade(rl.WHITE, alpha))
+	case .Frost:
+		rl.DrawPoly(pos, 6, 18, rot, rl.Fade(col, 0.2 * alpha))
+		rl.DrawPolyLinesEx(pos, 6, 18, rot, 3, rl.Fade(col, alpha))
+		rl.DrawPolyLinesEx(pos, 3, 9, -rot * 2, 2, rl.Fade(col, alpha))
+		rl.DrawCircleV(pos, 3, rl.Fade(rl.WHITE, alpha))
 	case .Cannon:
-		rl.DrawPoly(pos, 4, 28, 45, rl.Fade(col, 0.25 * alpha))
-		rl.DrawPolyLinesEx(pos, 4, 28, 45, 3, rl.Fade(col, alpha))
+		rl.DrawPoly(pos, 4, 20, 45, rl.Fade(col, 0.25 * alpha))
+		rl.DrawPolyLinesEx(pos, 4, 20, 45, 3, rl.Fade(col, alpha))
 		a := rot * math.RAD_PER_DEG
 		dir := Vec2{math.cos(a), math.sin(a)}
-		len := 28 - flash * 40
-		rl.DrawLineEx(pos, pos + dir * len, 9, rl.Fade(col, alpha))
-		rl.DrawCircleV(pos, 7, rl.Fade(rl.WHITE, alpha))
+		len := 21 - flash * 30
+		rl.DrawLineEx(pos, pos + dir * len, 7, rl.Fade(col, alpha))
+		rl.DrawCircleV(pos, 5, rl.Fade(rl.WHITE, alpha))
 	}
 }
 
@@ -33,12 +39,73 @@ draw_range :: proc(pos: Vec2, r: f32, col: rl.Color) {
 	rl.DrawCircleLines(i32(pos.x), i32(pos.y), r, rl.Fade(col, 0.6))
 }
 
+draw_wall :: proc(a, b: Vec2, col: rl.Color, alpha: f32) {
+	rl.DrawLineEx(a, b, 14, rl.Fade(col, 0.15 * alpha))
+	rl.DrawLineEx(a, b, 5, rl.Fade(col, alpha))
+	rl.DrawLineEx(a, b, 1.5, rl.Fade(rl.WHITE, 0.7 * alpha))
+}
+
+border_seg :: proc(a, b: [2]int) {
+	rl.DrawLineEx(vertex_pos(a), vertex_pos(b), 3, COL_PATH_EDGE)
+}
+
+// Board edge, with gaps where the entrance and exit are.
+draw_border :: proc() {
+	for x in 0 ..< COLS {
+		if !is_portal({x, 0}, {0, -1}) {border_seg({x, 0}, {x + 1, 0})}
+		if !is_portal({x, ROWS - 1}, {0, 1}) {border_seg({x, ROWS}, {x + 1, ROWS})}
+	}
+	for y in 0 ..< ROWS {
+		if !is_portal({0, y}, {-1, 0}) {border_seg({0, y}, {0, y + 1})}
+		if !is_portal({COLS - 1, y}, {1, 0}) {border_seg({COLS, y}, {COLS, y + 1})}
+	}
+}
+
+draw_portal :: proc(p: Portal, col: rl.Color, is_entrance: bool, beat: f32) {
+	mid := portal_mid(p)
+	along := Vec2{f32(abs(p.dir.y)), f32(abs(p.dir.x))} * (TILE / 2)
+	rl.DrawLineEx(mid - along, mid + along, 3, rl.Fade(col, 0.35 + 0.3 * beat))
+	pos := mid + dir_vec(p.dir) * 15
+	if is_entrance {
+		in_dir := -dir_vec(p.dir)
+		ang := math.atan2(in_dir.y, in_dir.x) * math.DEG_PER_RAD
+		rl.DrawPoly(pos, 3, 11 + 3 * beat, ang, rl.Fade(col, 0.3))
+		rl.DrawPolyLinesEx(pos, 3, 11 + 3 * beat, ang, 3, col)
+	} else {
+		rl.DrawPolyLinesEx(pos, 4, 10 + 3 * beat, 45, 3, col)
+	}
+}
+
+// Chevrons flowing along the route enemies will take.
+draw_route_chevrons :: proc() {
+	if !route_ok {return}
+	pts := make([dynamic]Vec2, context.temp_allocator)
+	append(&pts, portal_mid(g.entrance))
+	for c in route {append(&pts, cell_center(c))}
+	append(&pts, portal_mid(g.exit))
+
+	s := math.mod(g.time * 60, 64)
+	acc := f32(0)
+	for i in 0 ..< len(pts) - 1 {
+		a, b := pts[i], pts[i + 1]
+		l := rl.Vector2Distance(a, b)
+		if l <= 0 {continue}
+		dir := (b - a) / l
+		ang := math.atan2(dir.y, dir.x) * math.DEG_PER_RAD
+		for s < acc + l {
+			rl.DrawPolyLinesEx(a + dir * (s - acc), 3, 7, ang, 2, rl.Fade(COL_PATH_EDGE, 0.6))
+			s += 64
+		}
+		acc += l
+	}
+}
+
 draw_board :: proc() {
 	beat := (math.sin(g.time * 4) + 1) * 0.5
 	for x in 0 ..< COLS {
 		for y in 0 ..< ROWS {
-			r := rl.Rectangle{f32(x * TILE), f32(HUD_H + y * TILE), TILE, TILE}
-			if path_cells[x][y] {
+			r := rl.Rectangle{f32(BOARD_X + x * TILE), f32(BOARD_Y + y * TILE), TILE, TILE}
+			if route_on[x][y] {
 				rl.DrawRectangleRec(r, COL_PATH)
 				rl.DrawRectangleLinesEx(r, 1, rl.Fade(COL_PATH_EDGE, 0.25 + 0.2 * beat))
 			} else {
@@ -46,24 +113,19 @@ draw_board :: proc() {
 			}
 		}
 	}
-	// moving chevrons along the path
-	offset := math.mod(g.time * 60, 64)
-	for i in 0 ..< len(WAYPOINTS) - 1 {
-		a := cell_center(WAYPOINTS[i])
-		b := cell_center(WAYPOINTS[i + 1])
-		dir := rl.Vector2Normalize(b - a)
-		length := rl.Vector2Distance(a, b)
-		for s := offset; s < length; s += 64 {
-			p := a + dir * s
-			ang := math.atan2(dir.y, dir.x) * math.DEG_PER_RAD
-			if p.x > 0 && p.x < GRID_W {
-				rl.DrawPolyLinesEx(p, 3, 7, ang, 2, rl.Fade(COL_PATH_EDGE, 0.5))
-			}
+	draw_border()
+	// Intersections towers can go on.
+	for x in 0 ..= COLS {
+		for y in 0 ..= ROWS {
+			rl.DrawCircleV(vertex_pos({x, y}), 2.5, COL_SOCKET)
 		}
 	}
-	// goal marker
-	end := cell_center(WAYPOINTS[len(WAYPOINTS) - 1])
-	rl.DrawPolyLinesEx({GRID_W - 20, end.y}, 4, 18 + 4 * beat, 45, 3, COL_RED)
+	draw_route_chevrons()
+
+	// With no route the markers blink red/white until the player opens a path.
+	blink := !route_ok && math.mod(g.time, 0.6) < 0.3
+	draw_portal(g.entrance, blink ? COL_RED : COL_SPAWN, true, beat)
+	draw_portal(g.exit, blink ? rl.WHITE : COL_RED, false, beat)
 }
 
 draw_enemy :: proc(e: Enemy) {
@@ -74,36 +136,54 @@ draw_enemy :: proc(e: Enemy) {
 	rl.DrawPoly(e.pos, sides, e.radius, e.rot, rl.Fade(col, 0.35))
 	rl.DrawPolyLinesEx(e.pos, sides, e.radius, e.rot, 3, col)
 	if e.hp < e.max_hp {
-		w := f32(34)
+		w := f32(28)
 		x := e.pos.x - w / 2
-		y := e.pos.y - e.radius - 12
-		rl.DrawRectangleRec({x, y, w, 5}, {0, 0, 0, 180})
-		rl.DrawRectangleRec({x, y, w * max(0, e.hp) / e.max_hp, 5}, col)
+		y := e.pos.y - e.radius - 10
+		rl.DrawRectangleRec({x, y, w, 4}, {0, 0, 0, 180})
+		rl.DrawRectangleRec({x, y, w * max(0, e.hp) / e.max_hp, 4}, col)
 	}
 }
 
 draw_world :: proc() {
 	draw_board()
 
+	hover := -1
+	if g.state == .Playing && !g.wave_active && !g.placing && !g.dragging {hover = hovered_wall()}
+	for w, i in g.walls {
+		draw_wall(vertex_pos(w.a), vertex_pos(w.b), i == hover ? COL_RED : COL_WALL, 1)
+	}
+
+	// Wall being dragged out from a tower.
+	if g.dragging {
+		from := vertex_pos(g.drag_from)
+		if v, _, ok := mouse_vertex(); ok && v != g.drag_from {
+			if can_make_wall(g.drag_from, v) {
+				draw_wall(from, vertex_pos(v), COL_WALL, 0.5)
+			} else {
+				rl.DrawLineEx(from, rl.GetMousePosition(), 2, rl.Fade(COL_DIM, 0.6))
+			}
+		}
+	}
+
 	if g.selected >= 0 {
 		t := g.towers[g.selected]
-		draw_range(cell_center(t.cell), tower_stats(t.kind, t.level).range, tower_color(t.kind))
-		pos := cell_center(t.cell)
-		rl.DrawRectangleLinesEx({pos.x - 32, pos.y - 32, 64, 64}, 2, rl.WHITE)
+		pos := vertex_pos(t.vert)
+		draw_range(pos, tower_stats(t.kind, t.level).range, tower_color(t.kind))
+		rl.DrawRectangleLinesEx({pos.x - 26, pos.y - 26, 52, 52}, 2, rl.WHITE)
 	}
 
 	for t in g.towers {
-		pos := cell_center(t.cell)
+		pos := vertex_pos(t.vert)
 		draw_tower_shape(t.kind, pos, t.rot, 1, t.flash)
 		for l in 0 ..< t.level {
-			rl.DrawRectangleRec({pos.x - 14 + f32(l) * 10, pos.y + 24, 8, 4}, tower_color(t.kind))
+			rl.DrawRectangleRec({pos.x - 11 + f32(l) * 8, pos.y + 20, 6, 3}, tower_color(t.kind))
 		}
 	}
 
 	for e in g.enemies {draw_enemy(e)}
 
 	for p in g.projectiles {
-		r := p.splash > 0 ? f32(7) : f32(4)
+		r := p.splash > 0 ? f32(6) : f32(4)
 		rl.DrawCircleV(p.pos, r * 2, rl.Fade(p.color, 0.2))
 		rl.DrawCircleV(p.pos, r, p.color)
 	}
@@ -116,14 +196,14 @@ draw_world :: proc() {
 
 	// placement ghost
 	if g.placing && g.state == .Playing {
-		if c, ok := mouse_cell(); ok {
-			valid := can_build(c) && g.money >= tower_cost(g.place_kind)
-			pos := cell_center(c)
+		if v, _, ok := mouse_vertex(); ok {
+			valid := can_build(v) && g.money >= tower_cost(g.place_kind)
+			pos := vertex_pos(v)
 			st := tower_stats(g.place_kind, 1)
 			draw_range(pos, st.range, valid ? tower_color(g.place_kind) : COL_RED)
 			draw_tower_shape(g.place_kind, pos, g.time * 60, valid ? 0.6 : 0.3, 0)
 			if !valid {
-				rl.DrawRectangleLinesEx({pos.x - 32, pos.y - 32, 64, 64}, 2, COL_RED)
+				rl.DrawRectangleLinesEx({pos.x - 26, pos.y - 26, 52, 52}, 2, COL_RED)
 			}
 		}
 	}

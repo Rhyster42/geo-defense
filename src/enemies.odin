@@ -12,7 +12,10 @@ Enemy :: struct {
 	id:      int,
 	kind:    Enemy_Kind,
 	pos:     Vec2,
-	wp:      int,
+	cell:    [2]int, // cell whose centre the enemy is walking to
+	dir:     [2]int, // direction of the last step, to keep walking straight
+	leaving: bool,   // past the exit cell, walking off the board
+	escaped: bool,
 	hp:      f32,
 	max_hp:  f32,
 	speed:   f32,
@@ -47,9 +50,11 @@ find_enemy :: proc(id: int) -> ^Enemy {
 	return nil
 }
 
+// Higher means closer to leaking. Towers target the highest.
 enemy_progress :: proc(e: Enemy) -> f32 {
-	if e.wp >= len(WAYPOINTS) {return 1e9}
-	return f32(e.wp) * 10000 - rl.Vector2Distance(e.pos, cell_center(WAYPOINTS[e.wp]))
+	if e.leaving {return -rl.Vector2Distance(e.pos, portal_outside(g.exit))}
+	steps := flow_dist[e.cell.x][e.cell.y] + 1
+	return -(f32(steps) * TILE + rl.Vector2Distance(e.pos, cell_center(e.cell)))
 }
 
 spawn_enemy :: proc(k: Enemy_Kind) {
@@ -58,17 +63,18 @@ spawn_enemy :: proc(k: Enemy_Kind) {
 	reward: int
 	radius: f32
 	switch k {
-	case .Square:   hp, speed, reward, radius = 30, 70, 5, 16
-	case .Triangle: hp, speed, reward, radius = 18, 120, 4, 15
-	case .Hexagon:  hp, speed, reward, radius = 120, 45, 12, 20
+	case .Square:   hp, speed, reward, radius = 30, 70, 5, 12
+	case .Triangle: hp, speed, reward, radius = 18, 120, 4, 12
+	case .Hexagon:  hp, speed, reward, radius = 120, 45, 12, 15
 	}
 	hp *= 1 + 0.2 * f32(g.wave - 1)
 	g.next_id += 1
 	append(&g.enemies, Enemy{
 		id = g.next_id,
 		kind = k,
-		pos = cell_center(WAYPOINTS[0]),
-		wp = 1,
+		pos = portal_outside(g.entrance),
+		cell = g.entrance.cell,
+		dir = -g.entrance.dir,
 		hp = hp,
 		max_hp = hp,
 		speed = speed,
@@ -81,16 +87,27 @@ spawn_enemy :: proc(k: Enemy_Kind) {
 update_enemies :: proc(dt: f32) {
 	for &e in g.enemies {
 		e.rot += dt * 90
-		if e.wp >= len(WAYPOINTS) {continue}
-		target := cell_center(WAYPOINTS[e.wp])
-		d := target - e.pos
-		dist := rl.Vector2Length(d)
 		step := e.speed * e.slow * dt
-		if step >= dist {
+		for step > 0 && !e.escaped {
+			target := e.leaving ? portal_outside(g.exit) : cell_center(e.cell)
+			d := target - e.pos
+			l := rl.Vector2Length(d)
+			if step < l {
+				e.pos += d / l * step
+				break
+			}
 			e.pos = target
-			e.wp += 1
-		} else {
-			e.pos += d / dist * step
+			step -= l
+			if e.leaving {
+				e.escaped = true
+			} else if e.cell == g.exit.cell {
+				e.leaving = true
+			} else {
+				nd, ok := next_step(e.cell, e.dir)
+				if !ok {break}
+				e.dir = nd
+				e.cell += nd
+			}
 		}
 	}
 }
@@ -102,7 +119,7 @@ cleanup_enemies :: proc() {
 			g.money += e.reward
 			burst(e.pos, enemy_color(e.kind), 10, 200)
 			unordered_remove(&g.enemies, i)
-		} else if e.wp >= len(WAYPOINTS) {
+		} else if e.escaped {
 			g.lives -= e.kind == .Hexagon ? 2 : 1
 			g.leak_flash = 0.4
 			unordered_remove(&g.enemies, i)

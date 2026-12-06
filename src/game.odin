@@ -25,9 +25,14 @@ Game :: struct {
 	towers:      [dynamic]Tower,
 	projectiles: [dynamic]Projectile,
 	particles:   [dynamic]Particle,
+	walls:       [dynamic]Wall,
+	entrance:    Portal,
+	exit:        Portal,
 	selected:    int,
 	placing:     bool,
 	place_kind:  Tower_Kind,
+	dragging:    bool,
+	drag_from:   [2]int,
 }
 
 g: Game
@@ -38,6 +43,7 @@ reset_game :: proc() {
 	clear(&g.projectiles)
 	clear(&g.particles)
 	clear(&g.queue)
+	clear(&g.walls)
 	g.state = .Playing
 	g.money = 120
 	g.lives = 20
@@ -47,10 +53,22 @@ reset_game :: proc() {
 	g.speed = 1
 	g.selected = -1
 	g.placing = false
+	g.dragging = false
 	g.leak_flash = 0
+	roll_portals()
+	recompute_flow()
+}
+
+// Waves only start when the entrance can reach the exit.
+can_start_wave :: proc() -> bool {
+	return !g.wave_active && route_ok && g.state == .Playing
 }
 
 start_wave :: proc() {
+	if !can_start_wave() {return}
+	// Building is locked for the whole wave; upgrades stay allowed.
+	g.placing = false
+	g.dragging = false
 	g.wave += 1
 	w := g.wave
 	clear(&g.queue)

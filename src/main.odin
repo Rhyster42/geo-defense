@@ -8,7 +8,6 @@ main :: proc() {
 	defer rl.CloseWindow()
 	rl.SetTargetFPS(60)
 
-	build_path()
 	reset_game()
 
 	for !rl.WindowShouldClose() {

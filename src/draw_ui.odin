@@ -18,14 +18,18 @@ draw_hud :: proc() {
 
 	text("GEO DEFENSE", 20, 14, 28, COL_TEXT)
 	status: cstring
+	status_col := COL_DIM
 	if g.state == .Game_Over {
 		status = "DEFEAT"
 	} else if g.wave_active {
 		status = fmt.ctprintf("Wave %d  -  %d incoming", g.wave, len(g.queue) - g.queue_idx + len(g.enemies))
+	} else if !route_ok {
+		status = "Route blocked - open a path to start"
+		status_col = COL_RED
 	} else {
-		status = fmt.ctprintf("Press SPACE to start wave %d", g.wave + 1)
+		status = fmt.ctprintf("Build phase  -  SPACE starts wave %d", g.wave + 1)
 	}
-	text(status, 20, 48, 20, COL_DIM)
+	text(status, 20, 48, 20, status_col)
 
 	// money
 	rl.DrawPoly({440, 40}, 4, 14, 0, COL_GOLD)
@@ -38,6 +42,8 @@ draw_hud :: proc() {
 
 	text(fmt.ctprintf("WAVE %d", g.wave), 780, 26, 30, COL_TEXT)
 	text(fmt.ctprintf("SPEED x%d  [F]", int(g.speed)), 960, 30, 20, COL_DIM)
+	route_label: cstring = route_ok ? fmt.ctprintf("ROUTE %d", len(route)) : "ROUTE --"
+	text(route_label, 1140, 30, 20, route_ok ? COL_TEXT : COL_RED)
 }
 
 draw_button :: proc(r: rl.Rectangle, col: rl.Color, enabled: bool, hot: bool) {
@@ -47,15 +53,16 @@ draw_button :: proc(r: rl.Rectangle, col: rl.Color, enabled: bool, hot: bool) {
 }
 
 draw_panel :: proc() {
-	rl.DrawRectangle(GRID_W, HUD_H, PANEL_W, SCREEN_H - HUD_H, COL_PANEL)
-	rl.DrawRectangle(GRID_W, HUD_H, 3, SCREEN_H - HUD_H, COL_PATH_EDGE)
-	text("TOWERS", GRID_W + 16, HUD_H + 12, 20, COL_DIM)
+	rl.DrawRectangle(FIELD_W, HUD_H, PANEL_W, SCREEN_H - HUD_H, COL_PANEL)
+	rl.DrawRectangle(FIELD_W, HUD_H, 3, SCREEN_H - HUD_H, COL_PATH_EDGE)
+	text("TOWERS", FIELD_W + 16, HUD_H + 12, 20, COL_DIM)
+	if g.wave_active {text("LOCKED", FIELD_W + 160, HUD_H + 14, 16, COL_RED)}
 
 	m := rl.GetMousePosition()
 	for k in Tower_Kind {
 		r := shop_rect(int(k))
 		col := tower_color(k)
-		afford := g.money >= tower_cost(k)
+		afford := g.money >= tower_cost(k) && !g.wave_active
 		active := g.placing && g.place_kind == k
 		draw_button(r, col, afford, active || rl.CheckCollisionPointRec(m, r))
 		draw_tower_shape(k, {r.x + 36, r.y + 37}, g.time * 40, afford ? 1 : 0.35, 0)
@@ -70,7 +77,7 @@ draw_panel :: proc() {
 		st := tower_stats(t.kind, t.level)
 		col := tower_color(t.kind)
 		y := i32(HUD_H + 308)
-		x := i32(GRID_W + 16)
+		x := i32(FIELD_W + 16)
 		text(fmt.ctprintf("%s  LV %d", tower_name(t.kind), t.level), x, y, 22, col)
 		if t.kind == .Frost {
 			text(fmt.ctprintf("Slow: %d%%", int((1 - st.slow) * 100)), x, y + 30, 16, COL_TEXT)
@@ -87,13 +94,21 @@ draw_panel :: proc() {
 		text_center(label, i32(ur.x + ur.width / 2), i32(ur.y) + 12, 18, can_up ? COL_TEXT : COL_DIM)
 
 		sr := sell_rect()
-		draw_button(sr, COL_RED, true, rl.CheckCollisionPointRec(m, sr))
-		text_center(fmt.ctprintf("[S] SELL  $%d", int(f32(t.spent) * 0.7)), i32(sr.x + sr.width / 2), i32(sr.y) + 12, 18, COL_TEXT)
+		can_sell := !g.wave_active
+		draw_button(sr, COL_RED, can_sell, can_sell && rl.CheckCollisionPointRec(m, sr))
+		text_center(fmt.ctprintf("[S] SELL  $%d", int(f32(t.spent) * 0.7)), i32(sr.x + sr.width / 2), i32(sr.y) + 12, 18, can_sell ? COL_TEXT : COL_DIM)
 	}
 
-	text("SPACE  next wave", GRID_W + 16, SCREEN_H - 66, 14, COL_DIM)
-	text("F  speed    R  restart", GRID_W + 16, SCREEN_H - 46, 14, COL_DIM)
-	text("RMB / ESC  cancel", GRID_W + 16, SCREEN_H - 26, 14, COL_DIM)
+	help := [?]cstring{
+		"Drag tower to tower: wall",
+		"Click a wall: remove it",
+		"SPACE  next wave",
+		"F  speed    R  restart",
+		"RMB / ESC  cancel",
+	}
+	for line, i in help {
+		text(line, FIELD_W + 16, i32(SCREEN_H - 26 - 20 * (len(help) - 1 - i)), 14, COL_DIM)
+	}
 }
 
 draw_game_over :: proc() {
