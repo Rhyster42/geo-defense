@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: laytan/setup-odin@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          # Keep in step with the Odin version used locally (`odin version`).
+          release: dev-2026-11
+
+      - name: Vet
+        run: odin check src -vet -strict-style -warnings-as-errors
+
+      # Game state is one global, so tests must run on a single thread.
+      - name: Test
+        run: odin test src -define:ODIN_TEST_THREADS=1
+
+      - name: Build
+        run: odin build src -out:geo-defense

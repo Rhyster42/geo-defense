@@ -1,0 +1,510 @@
+package main
+
+// Headless tests for the game logic: pathing, walls, economy and whole waves.
+// Nothing here opens a window or draws.
+//
+// The game keeps its state in the global `g`, so tests must run one at a time:
+//
+//	odin test src -define:ODIN_TEST_THREADS=1
+
+import "core:math/rand"
+import "core:slice"
+import "core:testing"
+import "core:time"
+
+WEST_ROW5 :: Portal{cell = {0, 5}, dir = {-1, 0}}
+EAST_ROW5 :: Portal{cell = {COLS - 1, 5}, dir = {1, 0}}
+
+// Fresh game with fixed portals, a fixed seed and plenty of money,
+// so results don't depend on random rolls.
+setup :: proc(entrance := WEST_ROW5, exit := EAST_ROW5, money := 100_000) {
+	rand.reset(u64(1))
+	reset_game()
+	g.entrance = entrance
+	g.exit = exit
+	g.money = money
+	recompute_flow()
+}
+
+// Free everything the game allocated so nothing carries over into the next test.
+teardown :: proc() {
+	delete(g.enemies)
+	delete(g.towers)
+	delete(g.projectiles)
+	delete(g.particles)
+	delete(g.walls)
+	delete(g.queue)
+	delete(route)
+	g = {}
+	route = nil
+}
+
+// Places a tower the same way a click does. Returns whether it was built.
+build :: proc(v: [2]int, kind := Tower_Kind.Pulse) -> bool {
+	g.place_kind = kind
+	n := len(g.towers)
+	place_tower(v)
+	return len(g.towers) == n + 1
+}
+
+// Runs one wave through `update`, like the game loop minus input and drawing.
+// Returns false if the wave didn't finish within `max_seconds` of game time.
+play_wave :: proc(t: ^testing.T, max_seconds: f32 = 600) -> bool {
+	start_wave()
+	if !testing.expect(t, g.wave_active, "wave should start") {return false}
+	for elapsed: f32 = 0; elapsed < max_seconds; elapsed += 1.0 / 60 {
+		update(1.0 / 60)
+		if !g.wave_active || g.state == .Game_Over {return true}
+	}
+	return false
+}
+
+// The route is an unbroken walk from entrance to exit that never crosses a wall
+// and is as short as the distance field says.
+expect_valid_route :: proc(t: ^testing.T, loc := #caller_location) {
+	if !testing.expect(t, route_ok, "expected a route from entrance to exit", loc = loc) {return}
+	s := g.entrance.cell
+	testing.expect_value(t, len(route), flow_dist[s.x][s.y] + 1, loc = loc)
+	testing.expect_value(t, route[0], g.entrance.cell, loc = loc)
+	testing.expect_value(t, route[len(route) - 1], g.exit.cell, loc = loc)
+	for i in 1 ..< len(route) {
+		a, b := route[i - 1], route[i]
+		d := b - a
+		ok := abs(d.x) + abs(d.y) == 1 && can_step(a, d)
+		if !testing.expectf(t, ok, "route step %v -> %v is not a legal move", a, b, loc = loc) {return}
+	}
+}
+
+// Invariants that must hold for any layout of towers and walls.
+expect_layout_consistent :: proc(t: ^testing.T, loc := #caller_location) {
+	for w in g.walls {
+		testing.expectf(t, tower_at(w.a) >= 0 && tower_at(w.b) >= 0, "wall %v has no tower at an end", w, loc = loc)
+		testing.expectf(t, w.a.x < w.b.x || w.a.y < w.b.y, "wall %v isn't stored low-to-high", w, loc = loc)
+		testing.expectf(t, w.a.x == w.b.x || w.a.y == w.b.y, "wall %v isn't straight", w, loc = loc)
+		for tw in g.towers {
+			testing.expectf(t, !wall_passes_through(w, tw.vert), "wall %v runs over tower at %v", w, tw.vert, loc = loc)
+		}
+	}
+
+	s := g.entrance.cell
+	if route_ok {
+		expect_valid_route(t, loc)
+	} else {
+		testing.expect_value(t, flow_dist[s.x][s.y], -1, loc = loc)
+	}
+
+	// Every reachable cell has a neighbour one step closer to the exit.
+	e := g.exit.cell
+	testing.expect_value(t, flow_dist[e.x][e.y], 0, loc = loc)
+	for x in 0 ..< COLS {
+		for y in 0 ..< ROWS {
+			if flow_dist[x][y] <= 0 {continue}
+			_, ok := next_step({x, y}, {1, 0})
+			testing.expectf(t, ok, "cell %v is reachable but has no step toward the exit", [2]int{x, y}, loc = loc)
+		}
+	}
+}
+
+// --- Pathing ---------------------------------------------------------------
+
+@(test)
+open_board_route_is_straight :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	expect_valid_route(t)
+	testing.expect_value(t, len(route), COLS)
+	for c in route {testing.expect_value(t, c.y, 5)}
+	for x in 0 ..< COLS {
+		for y in 0 ..< ROWS {
+			testing.expectf(t, flow_dist[x][y] >= 0, "cell %v unreachable on an empty board", [2]int{x, y})
+		}
+	}
+	testing.expect(t, can_start_wave())
+}
+
+@(test)
+walls_block_both_sides :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	// Vertical wall on line x=4 covering rows 3-4.
+	testing.expect(t, build({4, 3}))
+	testing.expect(t, build({4, 5}))
+	testing.expect(t, make_walls({4, 3}, {4, 5}))
+	// Horizontal wall on line y=7 covering columns 6-8.
+	testing.expect(t, build({6, 7}))
+	testing.expect(t, build({9, 7}))
+	testing.expect(t, make_walls({6, 7}, {9, 7}))
+
+	for y in 3 ..< 5 {
+		testing.expect(t, !can_step({3, y}, {1, 0}))
+		testing.expect(t, !can_step({4, y}, {-1, 0}))
+	}
+	testing.expect(t, can_step({3, 2}, {1, 0}), "row above the wall is open")
+	testing.expect(t, can_step({3, 5}, {1, 0}), "row below the wall is open")
+
+	for x in 6 ..< 9 {
+		testing.expect(t, !can_step({x, 6}, {0, 1}))
+		testing.expect(t, !can_step({x, 7}, {0, -1}))
+	}
+	testing.expect(t, can_step({5, 6}, {0, 1}), "column left of the wall is open")
+	testing.expect(t, can_step({9, 6}, {0, 1}), "column right of the wall is open")
+
+	// The board edge is a wall too.
+	testing.expect(t, !can_step({0, 0}, {-1, 0}))
+	testing.expect(t, !can_step({0, 0}, {0, -1}))
+	testing.expect(t, !can_step({COLS - 1, ROWS - 1}, {1, 0}))
+	testing.expect(t, !can_step({COLS - 1, ROWS - 1}, {0, 1}))
+
+	expect_valid_route(t)
+}
+
+@(test)
+full_wall_blocks_route :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	testing.expect(t, build({8, 0}))
+	testing.expect(t, build({8, ROWS}))
+	testing.expect(t, make_walls({8, 0}, {8, ROWS}))
+	testing.expect(t, !route_ok)
+	testing.expect_value(t, flow_dist[0][5], -1)
+	testing.expect(t, !can_start_wave())
+	start_wave()
+	testing.expect(t, !g.wave_active, "a blocked board must not start a wave")
+
+	remove_wall(wall_index({8, 0}, {8, ROWS}))
+	expect_valid_route(t)
+	testing.expect(t, can_start_wave())
+}
+
+@(test)
+route_detours_through_gap :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	// Wall down line x=8 leaving only the bottom row open.
+	testing.expect(t, build({8, 0}))
+	testing.expect(t, build({8, ROWS - 1}))
+	testing.expect(t, make_walls({8, 0}, {8, ROWS - 1}))
+
+	expect_valid_route(t)
+	// 7 + 4 steps to (7,9), 1 across the gap, 7 + 4 to the exit.
+	testing.expect_value(t, flow_dist[0][5], 23)
+	testing.expect(t, slice.contains(route[:], [2]int{7, 9}))
+	testing.expect(t, slice.contains(route[:], [2]int{8, 9}))
+}
+
+@(test)
+portals_are_on_border_and_distinct :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	for _ in 0 ..< 1000 {
+		roll_portals()
+		testing.expect(t, g.entrance.cell != g.exit.cell, "entrance and exit share a cell")
+		for p in ([]Portal{g.entrance, g.exit}) {
+			ok := in_grid(p.cell) && !in_grid(p.cell + p.dir) && abs(p.dir.x) + abs(p.dir.y) == 1
+			testing.expectf(t, ok, "portal %v isn't on the border facing out", p)
+		}
+		recompute_flow()
+		expect_valid_route(t)
+	}
+}
+
+@(test)
+enemies_walk_the_route :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	testing.expect(t, build({8, 0}))
+	testing.expect(t, build({8, ROWS - 1}))
+	testing.expect(t, make_walls({8, 0}, {8, ROWS - 1}))
+	expect_valid_route(t)
+
+	spawn_enemy(.Triangle)
+	walked: [dynamic][2]int
+	defer delete(walked)
+	append(&walked, g.enemies[0].cell)
+	for _ in 0 ..< 60 * 60 {
+		update_enemies(1.0 / 60)
+		e := g.enemies[0]
+		if e.escaped {break}
+		if e.cell != walked[len(walked) - 1] {append(&walked, e.cell)}
+	}
+
+	testing.expect(t, g.enemies[0].escaped, "enemy should reach the exit")
+	testing.expect(t, slice.equal(walked[:], route[:]), "enemy should walk exactly the drawn route")
+	cleanup_enemies()
+	testing.expect_value(t, g.lives, 19)
+}
+
+@(test)
+random_layouts_stay_consistent :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	blocked := 0
+	for _ in 0 ..< 300 {
+		clear(&g.towers)
+		clear(&g.walls)
+		g.money = 100_000
+		roll_portals()
+		recompute_flow()
+
+		for _ in 0 ..< 20 {
+			build({rand.int_max(COLS + 1), rand.int_max(ROWS + 1)})
+		}
+		// Walls between a random tower and a new or existing tower in line with it.
+		for _ in 0 ..< 30 {
+			a := g.towers[rand.int_max(len(g.towers))].vert
+			b := g.towers[rand.int_max(len(g.towers))].vert
+			if rand.int_max(2) == 0 {b.x = a.x} else {b.y = a.y}
+			build(b)
+			make_walls(a, b)
+		}
+		expect_layout_consistent(t)
+		if !route_ok {blocked += 1}
+
+		// Selling towers takes their walls with them.
+		for _ in 0 ..< 5 {
+			g.selected = rand.int_max(len(g.towers))
+			sell_selected()
+		}
+		expect_layout_consistent(t)
+	}
+	// Make sure the generator actually exercises both cases.
+	testing.expectf(t, blocked > 0 && blocked < 300, "only %d of 300 layouts were blocked", blocked)
+}
+
+// --- Walls -----------------------------------------------------------------
+
+@(test)
+wall_rules :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	for v in ([][2]int{{2, 2}, {4, 4}, {2, 6}, {0, 2}, {0, 6}, {3, 0}, {7, 0}, {3, 4}}) {
+		testing.expect(t, build(v))
+	}
+	testing.expect(t, !make_walls({2, 2}, {4, 4}), "diagonal")
+	testing.expect(t, !make_walls({2, 2}, {2, 2}), "same tower")
+	testing.expect(t, !make_walls({0, 2}, {0, 6}), "along the left border")
+	testing.expect(t, !make_walls({3, 0}, {7, 0}), "along the top border")
+	testing.expect(t, !make_walls({4, 4}, {4, 8}), "no tower at one end")
+	testing.expect_value(t, len(g.walls), 0)
+
+	// Touching the border at one end is fine, and ends are stored low-to-high.
+	testing.expect(t, make_walls({3, 4}, {3, 0}))
+	testing.expect_value(t, g.walls[0], Wall{{3, 0}, {3, 4}})
+	testing.expect(t, !make_walls({3, 0}, {3, 4}), "duplicate")
+	testing.expect_value(t, len(g.walls), 1)
+
+	// No building during a wave.
+	g.wave_active = true
+	testing.expect(t, !make_walls({2, 2}, {2, 6}))
+	testing.expect(t, !build({10, 3}))
+	g.wave_active = false
+	testing.expect(t, make_walls({2, 2}, {2, 6}))
+}
+
+@(test)
+wall_across_towers_is_split :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	for y in ([]int{2, 5, 8}) {testing.expect(t, build({3, y}))}
+	testing.expect(t, make_walls({3, 8}, {3, 2}))
+	testing.expect_value(t, len(g.walls), 2)
+	testing.expect(t, wall_index({3, 2}, {3, 5}) >= 0)
+	testing.expect(t, wall_index({3, 5}, {3, 8}) >= 0)
+	expect_layout_consistent(t)
+}
+
+@(test)
+tower_on_wall_splits_it :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	testing.expect(t, build({3, 2}))
+	testing.expect(t, build({3, 8}))
+	testing.expect(t, make_walls({3, 2}, {3, 8}))
+	blocked_before := wall_v
+
+	testing.expect(t, build({3, 5}))
+	testing.expect_value(t, len(g.walls), 2)
+	testing.expect(t, wall_index({3, 2}, {3, 5}) >= 0)
+	testing.expect(t, wall_index({3, 5}, {3, 8}) >= 0)
+	recompute_flow()
+	testing.expect(t, wall_v == blocked_before, "splitting a wall must not change what it blocks")
+	expect_layout_consistent(t)
+}
+
+@(test)
+selling_removes_only_attached_walls :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	a, b, c, d := [2]int{3, 2}, [2]int{3, 5}, [2]int{3, 8}, [2]int{6, 5}
+	for v in ([][2]int{a, b, c, d}) {testing.expect(t, build(v))}
+	testing.expect(t, make_walls(a, c)) // split into a-b and b-c
+	testing.expect(t, make_walls(b, d))
+	testing.expect_value(t, len(g.walls), 3)
+
+	// Not during a wave.
+	g.wave_active = true
+	g.selected = tower_at(c)
+	sell_selected()
+	testing.expect(t, tower_at(c) >= 0, "selling is locked during a wave")
+	g.wave_active = false
+
+	money := g.money
+	g.selected = tower_at(c)
+	sell_selected()
+	testing.expect_value(t, tower_at(c), -1)
+	testing.expect_value(t, g.money, money + int(f32(tower_cost(.Pulse)) * 0.7))
+	testing.expect_value(t, len(g.walls), 2)
+	testing.expect(t, wall_index(a, b) >= 0)
+	testing.expect(t, wall_index(b, d) >= 0)
+	testing.expect(t, !wall_v[3][5] && !wall_v[3][6] && !wall_v[3][7], "edges under the removed wall are open again")
+	expect_layout_consistent(t)
+}
+
+// --- Economy and rules -----------------------------------------------------
+
+@(test)
+buying_and_upgrading :: proc(t: ^testing.T) {
+	setup(money = 100)
+	defer teardown()
+
+	testing.expect(t, build({5, 5}))
+	testing.expect_value(t, g.money, 50)
+	testing.expect(t, !build({5, 5}), "vertex already taken")
+	testing.expect(t, !build({COLS + 1, 0}), "off the board")
+	testing.expect(t, !build({6, 6}, .Cannon), "can't afford")
+	testing.expect_value(t, g.money, 50)
+
+	g.selected = tower_at({5, 5})
+	testing.expect_value(t, upgrade_cost(g.towers[g.selected]), 40)
+	upgrade_selected()
+	testing.expect_value(t, g.towers[g.selected].level, 2)
+	testing.expect_value(t, g.money, 10)
+	upgrade_selected() // costs 80, can't afford
+	testing.expect_value(t, g.towers[g.selected].level, 2)
+
+	g.money = 1000
+	upgrade_selected()
+	testing.expect_value(t, g.towers[g.selected].level, 3)
+	upgrade_selected() // already max level
+	testing.expect_value(t, g.towers[g.selected].level, 3)
+	testing.expect_value(t, g.towers[g.selected].spent, 50 + 40 + 80)
+}
+
+@(test)
+wave_composition :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	for w in 1 ..= 10 {
+		start_wave()
+		testing.expect_value(t, g.wave, w)
+		testing.expect_value(t, len(g.queue), 6 + 3 * w)
+		for k in g.queue {
+			if w < 2 {testing.expect_value(t, k, Enemy_Kind.Square)}
+			if w < 4 {testing.expect(t, k != .Hexagon)}
+		}
+		start_wave() // already running: no-op
+		testing.expect_value(t, g.wave, w)
+		g.wave_active = false
+	}
+}
+
+@(test)
+leaks_cost_lives_and_end_the_game :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	spawn_enemy(.Square)
+	spawn_enemy(.Hexagon)
+	for &e in g.enemies {e.escaped = true}
+	cleanup_enemies()
+	testing.expect_value(t, g.lives, 20 - 1 - 2)
+	testing.expect_value(t, len(g.enemies), 0)
+
+	money := g.money
+	spawn_enemy(.Triangle)
+	g.enemies[0].hp = 0
+	cleanup_enemies()
+	testing.expect_value(t, g.money, money + 4)
+	testing.expect_value(t, g.lives, 17)
+
+	g.lives = 1
+	spawn_enemy(.Square)
+	g.enemies[0].escaped = true
+	update(0)
+	testing.expect_value(t, g.state, Game_State.Game_Over)
+	testing.expect_value(t, g.lives, 0)
+	testing.expect(t, !can_start_wave())
+}
+
+// --- Whole-wave simulations ------------------------------------------------
+
+@(test)
+first_wave_every_enemy_dies_or_leaks :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 30 * time.Second)
+	setup(money = 1000)
+	defer teardown()
+
+	for x in ([]int{2, 6, 10, 14}) {testing.expect(t, build({x, 5}))}
+	money := g.money
+
+	testing.expect(t, play_wave(t), "wave 1 should finish")
+	testing.expect_value(t, g.state, Game_State.Playing)
+	testing.expect_value(t, len(g.enemies), 0)
+
+	// Wave 1 is all squares: 5 gold per kill, 1 life per leak, 25 gold for clearing it.
+	leaked := 20 - g.lives
+	killed := (g.money - money - 25) / 5
+	testing.expect_value(t, killed + leaked, 9)
+}
+
+@(test)
+strong_maze_survives_ten_waves :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 60 * time.Second)
+	setup()
+	defer teardown()
+
+	// Three walls with alternating gaps make a zig-zag.
+	for v in ([][2]int{{4, 0}, {4, ROWS - 1}, {8, 1}, {8, ROWS}, {12, 0}, {12, ROWS - 1}}) {
+		testing.expect(t, build(v))
+	}
+	testing.expect(t, make_walls({4, 0}, {4, ROWS - 1}))
+	testing.expect(t, make_walls({8, 1}, {8, ROWS}))
+	testing.expect(t, make_walls({12, 0}, {12, ROWS - 1}))
+	expect_valid_route(t)
+
+	// Fully upgraded towers in every lane.
+	kinds := [3]Tower_Kind{.Pulse, .Cannon, .Frost}
+	i := 0
+	for x in ([]int{2, 6, 10, 14}) {
+		for y in ([]int{2, 5, 8}) {
+			testing.expect(t, build({x, y}, kinds[i % 3]))
+			i += 1
+		}
+	}
+	for idx in 0 ..< len(g.towers) {
+		g.selected = idx
+		upgrade_selected()
+		upgrade_selected()
+	}
+	g.selected = -1
+	expect_layout_consistent(t)
+
+	for w in 1 ..= 10 {
+		testing.expectf(t, play_wave(t), "wave %d should finish", w)
+		if !testing.expectf(t, g.state == .Playing, "lost on wave %d", w) {break}
+		testing.expect_value(t, len(g.enemies), 0)
+	}
+	testing.expect_value(t, g.wave, 10)
+}
