@@ -8,7 +8,11 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+
+      # raylib links against X11 on Linux, even for tests that never open a window.
+      - name: Install system libraries
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev
 
       - uses: laytan/setup-odin@v2
         with:
