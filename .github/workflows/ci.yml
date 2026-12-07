@@ -4,17 +4,24 @@ on:
   push:
   pull_request:
 
+# Read-only token: actions in this workflow can't push or change the repo.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    # Stop a hung simulation long before GitHub's 6-hour default.
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      # Actions are pinned to commit SHAs (tags can be moved); Dependabot keeps them current.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # raylib links against X11 on Linux, even for tests that never open a window.
       - name: Install system libraries
         run: sudo apt-get update && sudo apt-get install -y libx11-dev
 
-      - uses: laytan/setup-odin@v2
+      - uses: laytan/setup-odin@8536d8fa450ec6f1bd9ddc84bbaaf16296c0051d # v2.12.2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           # Keep in step with the Odin version used locally (`odin version`).
@@ -26,6 +33,10 @@ jobs:
       # Game state is one global, so tests must run on a single thread.
       - name: Test
         run: odin test src -define:ODIN_TEST_THREADS=1
+
+      # Same tests again, catching use-after-free and other memory bugs.
+      - name: Test (address sanitizer)
+        run: odin test src -define:ODIN_TEST_THREADS=1 -debug -sanitize:address
 
       - name: Build
         run: odin build src -out:geo-defense

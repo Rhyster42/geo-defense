@@ -1,0 +1,8 @@
+version: 2
+updates:
+  # Opens a PR when an action used in .github/workflows has a new release,
+  # updating the pinned SHA and its version comment together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
