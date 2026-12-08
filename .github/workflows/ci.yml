@@ -40,3 +40,90 @@ jobs:
 
       - name: Build
         run: odin build src -out:geo-defense
+
+  build-web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: laytan/setup-odin@8536d8fa450ec6f1bd9ddc84bbaaf16296c0051d # v2.12.2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          release: dev-2026-11
+
+      - uses: mymindstorm/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
+        with:
+          # Keep in step with the local Emscripten (`emcc --version`).
+          version: 7.0.3
+
+      - name: Build
+        run: ./build_web.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web
+          path: build/web/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Publishes the web build to https://geodefensegame.com (infra/README.md).
+  deploy:
+    # Only pushes to main, and only once tests pass and the web build succeeds.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, build-web]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The AWS role only trusts jobs in this environment, and the environment
+    # only accepts deploys from main. Its variables come from Terraform.
+    environment:
+      name: production
+      url: ${{ vars.SITE_URL }}
+    # One deploy at a time; a newer push waits instead of cutting one off mid-upload.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write # lets the job request the GitHub OIDC token AWS trusts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web
+          path: build/web/
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Deploy
+        env:
+          BUCKET: ${{ vars.SITE_BUCKET }}
+          DISTRIBUTION_ID: ${{ vars.DISTRIBUTION_ID }}
+        run: ./deploy_web.sh
+
+      # The live site serves exactly the files just built, with the content
+      # type browsers need to load the wasm.
+      - name: Smoke test
+        env:
+          SITE_URL: ${{ vars.SITE_URL }}
+        run: |
+          for f in index.html index.js index.wasm; do
+            url="$SITE_URL/${f/index.html/}"
+            live=$(curl -fsS "$url" | sha256sum | cut -d' ' -f1)
+            built=$(sha256sum "build/web/$f" | cut -d' ' -f1)
+            if [[ "$live" != "$built" ]]; then
+              echo "::error::$url doesn't match the build"
+              exit 1
+            fi
+            echo "ok  $url"
+          done
+          type=$(curl -fsSI "$SITE_URL/index.wasm" | tr -d '\r' | awk -F': ' 'tolower($1) == "content-type" {print $2}')
+          if [[ "$type" != "application/wasm" ]]; then
+            echo "::error::index.wasm is served as '$type', not application/wasm"
+            exit 1
+          fi
+          echo "ok  index.wasm is application/wasm"

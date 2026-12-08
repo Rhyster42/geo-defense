@@ -61,6 +61,40 @@ Then open the `site_url` output. To check headers:
 curl -sI https://YOUR_DOMAIN/index.wasm | grep -i -E 'content-type|cache-control|x-cache'
 ```
 
+## Automated deploys (GitHub Actions)
+
+Every push runs the `build-web` job in `.github/workflows/ci.yml`. A push to
+`main` whose tests and web build pass also runs `deploy`, which:
+
+1. Signs in to AWS as the `geo-defense-github-deploy` role (`site/github.tf`)
+   using GitHub's OIDC token. No AWS keys are stored in GitHub.
+2. Runs `deploy_web.sh` and waits for the CloudFront invalidation.
+3. Smoke-tests the live site: each file must match the build byte for byte,
+   and `index.wasm` must be served as `application/wasm`.
+
+The role trusts only jobs in this repo's `production` environment, and that
+environment accepts deploys only from `main`. A branch, pull request or fork
+therefore can't get AWS credentials.
+
+One-time setup, after `terraform apply` in `infra/site` has created the role:
+
+```sh
+REPO=Rhyster42/geo-defense
+
+# The production environment, restricted to the main branch.
+gh api -X PUT "repos/$REPO/environments/production" --input - <<'EOF'
+{"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
+EOF
+gh api -X POST "repos/$REPO/environments/production/deployment-branch-policies" -f name=main -f type=branch
+
+# Its variables (role ARN, bucket, distribution, URL) from Terraform's outputs.
+terraform -chdir=infra/site output -json github_environment_variables \
+  | jq -r 'to_entries[] | "\(.key)\t\(.value)"' \
+  | while IFS=$'\t' read -r name value; do gh variable set "$name" --env production --repo "$REPO" --body "$value"; done
+```
+
+None of these values are secrets, so they're environment variables, not secrets.
+
 ## Tearing down
 
 `terraform destroy` in `infra/site` removes everything except the state bucket.

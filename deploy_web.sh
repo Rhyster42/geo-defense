@@ -34,6 +34,9 @@ for f in "$DIR"/*; do
 	aws s3 cp "$f" "s3://$BUCKET/$name" --content-type "$type" --cache-control "$CACHE" --no-progress
 done
 
-aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION_ID" --paths "/*" \
-	--query "Invalidation.Id" --output text
-echo "Deployed. The invalidation usually finishes within a minute or two."
+id=$(aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION_ID" --paths "/*" \
+	--query "Invalidation.Id" --output text)
+# Wait so that when this script finishes, the new build is what's being served.
+echo "Waiting for CloudFront invalidation $id (usually a minute or two)..."
+aws cloudfront wait invalidation-completed --distribution-id "$DISTRIBUTION_ID" --id "$id"
+echo "Deployed."

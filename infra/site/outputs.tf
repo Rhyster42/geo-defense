@@ -15,3 +15,15 @@ output "distribution_id" {
 output "cloudfront_domain" {
   value = aws_cloudfront_distribution.site.domain_name
 }
+
+# Variables for the GitHub production environment that the deploy job reads
+# (see "Automated deploys" in infra/README.md).
+output "github_environment_variables" {
+  value = {
+    AWS_ROLE_ARN    = aws_iam_role.github_deploy.arn
+    AWS_REGION      = var.aws_region
+    SITE_BUCKET     = aws_s3_bucket.site.bucket
+    DISTRIBUTION_ID = aws_cloudfront_distribution.site.id
+    SITE_URL        = "https://${var.domain_name}"
+  }
+}
