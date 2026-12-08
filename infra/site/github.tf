@@ -3,10 +3,14 @@
 # temporary credentials for the role below, but only if the token says it
 # came from this repo's production environment.
 
-variable "github_repo" {
-  description = "GitHub repository (owner/name) allowed to deploy."
+# How the repo identifies itself in its OIDC tokens' `sub` claim. This repo
+# uses GitHub's immutable form, which includes the owner and repo IDs, so a
+# different repo later created under the same name can't match. Look it up with:
+#   gh api repos/OWNER/REPO/actions/oidc/customization/sub -q .sub_claim_prefix
+variable "github_subject_prefix" {
+  description = "Prefix of the OIDC sub claim for the repo allowed to deploy."
   type        = string
-  default     = "Rhyster42/geo-defense"
+  default     = "repo:Rhyster42@189198141/geo-defense@1485234287"
 }
 
 variable "github_environment" {
@@ -43,7 +47,7 @@ data "aws_iam_policy_document" "github_deploy_trust" {
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_repo}:environment:${var.github_environment}"]
+      values   = ["${var.github_subject_prefix}:environment:${var.github_environment}"]
     }
   }
 }

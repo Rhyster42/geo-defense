@@ -76,7 +76,13 @@ The role trusts only jobs in this repo's `production` environment, and that
 environment accepts deploys only from `main`. A branch, pull request or fork
 therefore can't get AWS credentials.
 
-One-time setup, after `terraform apply` in `infra/site` has created the role:
+One-time setup, after `terraform apply` in `infra/site` has created the role.
+Run these **from the repo root**: from anywhere else the `terraform -chdir`
+step fails and the loop silently sets nothing.
+`gh` needs a token that can manage environments: a fine-grained token with
+**Administration** and **Environments** set to read and write, or a
+`gh auth login` OAuth session. Otherwise these calls fail with HTTP 403. You
+can also do all of this in the repo's Settings → Environments page.
 
 ```sh
 REPO=Rhyster42/geo-defense
@@ -91,6 +97,10 @@ gh api -X POST "repos/$REPO/environments/production/deployment-branch-policies" 
 terraform -chdir=infra/site output -json github_environment_variables \
   | jq -r 'to_entries[] | "\(.key)\t\(.value)"' \
   | while IFS=$'\t' read -r name value; do gh variable set "$name" --env production --repo "$REPO" --body "$value"; done
+
+# Check: should list 5 variables and the main branch rule.
+gh variable list --env production --repo "$REPO"
+gh api "repos/$REPO/environments/production/deployment-branch-policies" -q '.branch_policies[].name'
 ```
 
 None of these values are secrets, so they're environment variables, not secrets.
