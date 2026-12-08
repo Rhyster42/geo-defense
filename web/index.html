@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Geo Defense</title>
+	<style>
+		html, body { margin: 0; height: 100%; background: #0c0c20; }
+		body { display: flex; align-items: center; justify-content: center; }
+		canvas { display: block; outline: none; }
+	</style>
+</head>
+<body>
+	<canvas id="canvas" tabindex="-1"></canvas>
+
+	<!-- Emscripten shell template: build_web.sh turns this into build/web/index.html. -->
+	<script>
+		var Module = {
+			canvas: document.getElementById("canvas"),
+			// Odin's runtime imports a few functions from a module named "odin_env".
+			// web/odin_env.js adds them to Emscripten's "env" imports, so hand the
+			// wasm that same set under the odin_env name too.
+			instantiateWasm(imports, receiveInstance) {
+				imports.odin_env = imports.env;
+				// Streaming compile needs the server to send .wasm as application/wasm.
+				WebAssembly.instantiateStreaming(fetch("index.wasm"), imports)
+					.then(({ instance, module }) => receiveInstance(instance, module))
+					.catch((err) => console.error("Failed to load game:", err));
+				return {}; // the instance arrives asynchronously via receiveInstance
+			},
+		};
+
+		// Right-click cancels placement in the game, so don't open the browser menu.
+		Module.canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+	</script>
+	{{{ SCRIPT }}}
+</body>
+</html>

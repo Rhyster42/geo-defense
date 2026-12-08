@@ -1,3 +1,5 @@
+// Tests need core:testing (and through it core:os), which has no web build.
+#+build !js
 package main
 
 // Headless tests for the game logic: pathing, walls, economy and whole waves.
