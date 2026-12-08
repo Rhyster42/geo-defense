@@ -8,31 +8,44 @@ Game_State :: enum {
 }
 
 Game :: struct {
-	state:       Game_State,
-	money:       int,
-	lives:       int,
-	wave:        int,
-	wave_active: bool,
-	queue:       [dynamic]Enemy_Kind,
-	queue_idx:   int,
-	spawn_timer: f32,
-	spawn_gap:   f32,
-	next_id:     int,
-	speed:       f32,
-	time:        f32,
-	leak_flash:  f32,
-	enemies:     [dynamic]Enemy,
-	towers:      [dynamic]Tower,
-	projectiles: [dynamic]Projectile,
-	particles:   [dynamic]Particle,
-	walls:       [dynamic]Wall,
-	entrance:    Portal,
-	exit:        Portal,
-	selected:    int,
-	placing:     bool,
-	place_kind:  Tower_Kind,
-	dragging:    bool,
-	drag_from:   [2]int,
+	state:             Game_State,
+	money:             int,
+	lives:             int,
+	wave:              int,
+	wave_active:       bool,
+	queue:             [dynamic]Enemy_Kind,
+	queue_idx:         int,
+	spawn_timer:       f32,
+	spawn_gap:         f32,
+	next_id:           int,
+	speed:             f32,
+	time:              f32,
+	leak_flash:        f32,
+	enemies:           [dynamic]Enemy,
+	towers:            [dynamic]Tower,
+	projectiles:       [dynamic]Projectile,
+	particles:         [dynamic]Particle,
+	walls:             [dynamic]Wall,
+	entrance:          Portal,
+	exit:              Portal,
+	selected:          int,
+	placing:           bool,
+	place_kind:        Tower_Kind,
+	dragging:          bool,
+	drag_from:         [2]int,
+	// Wall picked by a first tap; a second tap on it removes it.
+	wall_sel:          Maybe(Wall),
+	// Where the pointer went down, so the release knows what it finishes.
+	press:             Press,
+	// The shop item pressed was already the one being placed (tapping it again cancels).
+	press_was_placing: bool,
+	over_at:           f32, // g.time when the game ended
+}
+
+Press :: enum {
+	None,
+	Board,
+	Shop,
 }
 
 g: Game
@@ -54,6 +67,8 @@ reset_game :: proc() {
 	g.selected = -1
 	g.placing = false
 	g.dragging = false
+	g.wall_sel = nil
+	g.press = .None
 	g.leak_flash = 0
 	roll_portals()
 	recompute_flow()
@@ -69,6 +84,7 @@ start_wave :: proc() {
 	// Building is locked for the whole wave; upgrades stay allowed.
 	g.placing = false
 	g.dragging = false
+	g.wall_sel = nil
 	g.wave += 1
 	w := g.wave
 	clear(&g.queue)
@@ -120,5 +136,6 @@ update :: proc(dt: f32) {
 	if g.lives <= 0 {
 		g.lives = 0
 		g.state = .Game_Over
+		g.over_at = g.time
 	}
 }

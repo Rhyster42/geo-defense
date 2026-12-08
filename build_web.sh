@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the browser version into build/web/:
-#   index.html, index.js, index.wasm
+#   index.html, index.js, index.wasm, plus the files in web/static/
+#   (home-screen manifest and icons)
 # Needs Odin and Emscripten. If emcc isn't on PATH, the emsdk at $EMSDK
 # (default ~/emsdk) is activated for this script.
 #
@@ -44,5 +45,7 @@ emcc web/main.c "$OUT/game.wasm.o" "$ODIN_ROOT/vendor/raylib/wasm/libraylib.web.
 	-sALLOW_MEMORY_GROWTH
 
 rm "$OUT/game.wasm.o"
+
+cp web/static/* "$OUT/"
 
 echo "Built $OUT/"

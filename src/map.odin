@@ -47,17 +47,15 @@ in_verts :: proc(v: [2]int) -> bool {
 	return v.x >= 0 && v.x <= COLS && v.y >= 0 && v.y <= ROWS
 }
 
-// Nearest intersection to the pointer, and how far away it is.
-mouse_vertex :: proc() -> (v: [2]int, dist: f32, ok: bool) {
-	m := rl.GetMousePosition()
-	if m.x < 0 || m.x >= FIELD_W || m.y < HUD_H || m.y >= SCREEN_H {return}
+// Nearest intersection to a point on the board, and how far away it is.
+vertex_near :: proc(p: Vec2) -> (v: [2]int, dist: f32) {
 	v = {
-		int(math.round((m.x - BOARD_X) / TILE)),
-		int(math.round((m.y - BOARD_Y) / TILE)),
+		int(math.round((p.x - BOARD_X) / TILE)),
+		int(math.round((p.y - BOARD_Y) / TILE)),
 	}
 	v.x = clamp(v.x, 0, COLS)
 	v.y = clamp(v.y, 0, ROWS)
-	return v, rl.Vector2Distance(m, vertex_pos(v)), true
+	return v, rl.Vector2Distance(p, vertex_pos(v))
 }
 
 // Middle of the border segment a portal opens through.

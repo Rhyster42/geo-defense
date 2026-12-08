@@ -147,20 +147,33 @@ draw_enemy :: proc(e: Enemy) {
 draw_world :: proc() {
 	draw_board()
 
+	p := pointer_pos()
+	// A finger only points at something while it's touching.
+	pointing := on_board(p) && (!view.touch || pointer.down)
+
 	hover := -1
-	if g.state == .Playing && !g.wave_active && !g.placing && !g.dragging {hover = hovered_wall()}
+	if pointing && !view.touch && g.state == .Playing && !g.wave_active && !g.placing && !g.dragging {
+		hover = wall_under(p)
+	}
 	for w, i in g.walls {
-		draw_wall(vertex_pos(w.a), vertex_pos(w.b), i == hover ? COL_RED : COL_WALL, 1)
+		col := COL_WALL
+		if is_wall_selected(w) {
+			// Picked for removal: pulse until confirmed or dropped.
+			col = rl.ColorLerp(COL_RED, rl.WHITE, 0.35 + 0.35 * math.sin(g.time * 8))
+		} else if i == hover {
+			col = rl.WHITE
+		}
+		draw_wall(vertex_pos(w.a), vertex_pos(w.b), col, 1)
 	}
 
 	// Wall being dragged out from a tower.
-	if g.dragging {
+	if g.dragging && on_board(p) {
 		from := vertex_pos(g.drag_from)
-		if v, _, ok := mouse_vertex(); ok && v != g.drag_from {
+		if v, _ := vertex_near(p); v != g.drag_from {
 			if can_make_wall(g.drag_from, v) {
 				draw_wall(from, vertex_pos(v), COL_WALL, 0.5)
 			} else {
-				rl.DrawLineEx(from, rl.GetMousePosition(), 2, rl.Fade(COL_DIM, 0.6))
+				rl.DrawLineEx(from, p, 2, rl.Fade(COL_DIM, 0.6))
 			}
 		}
 	}
@@ -194,17 +207,16 @@ draw_world :: proc() {
 		rl.DrawRectanglePro({p.pos.x, p.pos.y, s, s}, {s / 2, s / 2}, p.rot, rl.Fade(p.color, a))
 	}
 
-	// placement ghost
-	if g.placing && g.state == .Playing {
-		if v, _, ok := mouse_vertex(); ok {
-			valid := can_build(v) && g.money >= tower_cost(g.place_kind)
-			pos := vertex_pos(v)
-			st := tower_stats(g.place_kind, 1)
-			draw_range(pos, st.range, valid ? tower_color(g.place_kind) : COL_RED)
-			draw_tower_shape(g.place_kind, pos, g.time * 60, valid ? 0.6 : 0.3, 0)
-			if !valid {
-				rl.DrawRectangleLinesEx({pos.x - 26, pos.y - 26, 52, 52}, 2, COL_RED)
-			}
+	// Placement preview, under the pointer or the finger dragging it.
+	if g.placing && g.state == .Playing && pointing {
+		v, _ := vertex_near(p)
+		valid := can_build(v) && g.money >= tower_cost(g.place_kind)
+		pos := vertex_pos(v)
+		st := tower_stats(g.place_kind, 1)
+		draw_range(pos, st.range, valid ? tower_color(g.place_kind) : COL_RED)
+		draw_tower_shape(g.place_kind, pos, g.time * 60, valid ? 0.6 : 0.3, 0)
+		if !valid {
+			rl.DrawRectangleLinesEx({pos.x - 26, pos.y - 26, 52, 52}, 2, COL_RED)
 		}
 	}
 }

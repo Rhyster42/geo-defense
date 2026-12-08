@@ -1,7 +1,6 @@
 package main
 
 import "core:math"
-import rl "vendor:raylib"
 
 // A wall between two tower intersections in the same row or column.
 // Always stored with a <= b, and never passes over another tower: a wall
@@ -93,7 +92,7 @@ remove_wall :: proc(i: int) {
 // Wall under the given point, or -1.
 wall_at_point :: proc(m: Vec2) -> int {
 	best := -1
-	best_d := f32(WALL_HIT)
+	best_d := wall_hit()
 	for w, i in g.walls {
 		a, b := vertex_pos(w.a), vertex_pos(w.b)
 		d: f32
@@ -112,10 +111,15 @@ wall_at_point :: proc(m: Vec2) -> int {
 	return best
 }
 
-// Wall the pointer is over, ignoring points close to a tower (those pick the tower).
-hovered_wall :: proc() -> int {
-	v, vd, ok := mouse_vertex()
-	if !ok {return -1}
-	if tower_at(v) >= 0 && vd <= TOWER_HIT {return -1}
-	return wall_at_point(rl.GetMousePosition())
+// Wall under the given point, ignoring points close to a tower (those pick the tower).
+wall_under :: proc(p: Vec2) -> int {
+	if !on_board(p) {return -1}
+	v, vd := vertex_near(p)
+	if tower_at(v) >= 0 && vd <= tower_hit() {return -1}
+	return wall_at_point(p)
+}
+
+is_wall_selected :: proc(w: Wall) -> bool {
+	sel, ok := g.wall_sel.?
+	return ok && sel == w
 }

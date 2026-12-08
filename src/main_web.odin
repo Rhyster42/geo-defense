@@ -7,13 +7,32 @@ package main
 import "base:runtime"
 import "core:c"
 import "core:mem"
+import rl "vendor:raylib"
 
-// Provided by Emscripten's libc at link time.
+// Provided by Emscripten (libc and its html5 API) and web/odin_env.js at link time.
 @(default_calling_convention = "c")
 foreign {
 	posix_memalign :: proc(out: ^rawptr, alignment, size: c.size_t) -> c.int ---
 	free :: proc(ptr: rawptr) ---
+	emscripten_get_element_css_size :: proc(target: cstring, width, height: ^f64) -> c.int ---
+	emscripten_get_device_pixel_ratio :: proc() -> f64 ---
+	web_pointer_x :: proc(at: Web_Pointer_At) -> f64 ---
+	web_pointer_y :: proc(at: Web_Pointer_At) -> f64 ---
+	web_pointer_down :: proc() -> b32 ---
+	web_pointer_take_events :: proc() -> c.int ---
+	web_touch_input :: proc() -> b32 ---
 }
+
+// Which position web_pointer_x/y report (see web/odin_env.js).
+Web_Pointer_At :: enum c.int {
+	Now,
+	Press,
+	Release,
+}
+
+// Phones report up to 3-4 device pixels per CSS pixel. Past 2 the extra
+// detail is hard to see and costs a lot of fill rate.
+MAX_DPR :: 2
 
 @(private = "file")
 web_context: runtime.Context
@@ -37,7 +56,47 @@ web_init :: proc "c" () {
 @(export)
 web_frame :: proc "c" () {
 	context = web_context
+	fit_canvas()
+	view.touch = bool(web_touch_input())
 	game_frame()
+}
+
+// The page tracks the pointer itself (web/index.html) rather than going
+// through raylib. Emscripten's GLFW keeps using the canvas's first size to
+// scale mouse positions after fit_canvas resizes it, and only checking the
+// button once a frame would miss a click shorter than a frame.
+poll_pointer :: proc() {
+	events := web_pointer_take_events()
+	pointer = {
+		pos         = web_pointer_pos(.Now),
+		down        = bool(web_pointer_down()),
+		pressed     = events & 1 != 0,
+		released    = events & 2 != 0,
+		press_pos   = web_pointer_pos(.Press),
+		release_pos = web_pointer_pos(.Release),
+	}
+}
+
+@(private = "file")
+web_pointer_pos :: proc(at: Web_Pointer_At) -> Vec2 {
+	// The page reports CSS pixels; the screen is in device pixels.
+	return {f32(web_pointer_x(at)), f32(web_pointer_y(at))} * view.dpr
+}
+
+// web/index.html stretches the canvas over the page with CSS. Give it as many
+// pixels as it covers on screen, so the game is drawn sharp at any size
+// instead of the browser stretching a fixed-size image. Checked every frame
+// because the page resizes when a phone rotates or the browser bars hide.
+@(private = "file")
+fit_canvas :: proc() {
+	css_w, css_h: f64
+	if emscripten_get_element_css_size("#canvas", &css_w, &css_h) != 0 {return}
+	dpr := min(emscripten_get_device_pixel_ratio(), MAX_DPR)
+	w, h := i32(css_w * dpr), i32(css_h * dpr)
+	if w > 0 && h > 0 && (w != rl.GetScreenWidth() || h != rl.GetScreenHeight()) {
+		rl.SetWindowSize(w, h)
+	}
+	view.dpr = f32(dpr)
 }
 
 // Odin allocator on top of Emscripten's malloc. C has no aligned realloc, so

@@ -26,4 +26,19 @@ addToLibrary({
 	// source is just "[native code]".)
 	sin: (x) => Math.sin(x),
 	cos: (x) => Math.cos(x),
+
+	// Not for the runtime: the game itself (poll_pointer in src/main_web.odin)
+	// reads the pointer that web/index.html tracks in Module.pointer.
+	// Where the pointer is now (0), last went down (1) or last came up (2).
+	web_pointer_x: (at) => Module.pointer.at[at].x,
+	web_pointer_y: (at) => Module.pointer.at[at].y,
+	web_pointer_down: () => (Module.pointer.down ? 1 : 0),
+	// Presses (1) and releases (2) since the last call.
+	web_pointer_take_events: () => {
+		const p = Module.pointer;
+		const events = (p.pressed ? 1 : 0) | (p.released ? 2 : 0);
+		p.pressed = p.released = false;
+		return events;
+	},
+	web_touch_input: () => (Module.pointer.touch ? 1 : 0),
 });

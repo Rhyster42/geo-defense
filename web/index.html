@@ -2,12 +2,44 @@
 <html lang="en">
 <head>
 	<meta charset="utf-8">
-	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 	<title>Geo Defense</title>
+	<meta name="theme-color" content="#0c0c20">
+	<!-- Add to Home Screen: opens without browser bars, which on iPhone is the
+	     only way to get the whole screen (Safari has no fullscreen for pages). -->
+	<link rel="manifest" href="manifest.webmanifest">
+	<link rel="apple-touch-icon" href="apple-touch-icon.png">
+	<link rel="icon" type="image/png" href="icon-192.png">
+	<meta name="mobile-web-app-capable" content="yes">
+	<meta name="apple-mobile-web-app-capable" content="yes">
+	<meta name="apple-mobile-web-app-title" content="Geo Defense">
 	<style>
-		html, body { margin: 0; height: 100%; background: #0c0c20; }
-		body { display: flex; align-items: center; justify-content: center; }
-		canvas { display: block; outline: none; }
+		html, body {
+			margin: 0;
+			height: 100%;
+			overflow: hidden;
+			background: #0c0c20;
+			/* No pull-to-refresh or scroll bounce. */
+			overscroll-behavior: none;
+			/* No text selection, long-press menu or grey flash on tap. */
+			-webkit-user-select: none;
+			user-select: none;
+			-webkit-touch-callout: none;
+			-webkit-tap-highlight-color: transparent;
+		}
+		/* The canvas covers the page; the game sizes its pixels to match and
+		   scales itself to fit (src/main_web.odin). !important because
+		   Emscripten sets an inline size on the canvas. */
+		canvas {
+			display: block;
+			position: fixed;
+			inset: 0;
+			width: 100% !important;
+			height: 100% !important;
+			outline: none;
+			/* Touches go to the game, not to scrolling or pinch zoom. */
+			touch-action: none;
+		}
 	</style>
 </head>
 <body>
@@ -17,6 +49,20 @@
 	<script>
 		var Module = {
 			canvas: document.getElementById("canvas"),
+			// The left mouse button or first finger, which the game reads each
+			// frame (web_pointer_* in web/odin_env.js). Positions are CSS pixels
+			// from the canvas's top-left: where it is now, where it last went
+			// down and where it last came up.
+			pointer: {
+				at: [{ x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 }],
+				down: false,
+				// Since the game last looked, so a tap shorter than a frame still counts.
+				pressed: false, released: false,
+				// The last input was a finger. Touchscreens have no hover, so
+				// the game hides hover effects and uses touch wording. Starts
+				// from the device's main pointer so phones get it before a tap.
+				touch: matchMedia("(pointer: coarse)").matches,
+			},
 			// Odin's runtime imports a few functions from a module named "odin_env".
 			// web/odin_env.js adds them to Emscripten's "env" imports, so hand the
 			// wasm that same set under the odin_env name too.
@@ -30,8 +76,40 @@
 			},
 		};
 
+		const pointer = Module.pointer;
+		const [now, press, release] = pointer.at;
+		function track(e, also) {
+			const r = Module.canvas.getBoundingClientRect();
+			now.x = e.clientX - r.left;
+			now.y = e.clientY - r.top;
+			if (also) Object.assign(also, now);
+		}
+		// Only the first finger, and only the left mouse button (raylib handles right-click).
+		const primary = (e) => e.isPrimary && e.button === 0;
+		addEventListener("pointerdown", (e) => {
+			pointer.touch = e.pointerType === "touch";
+			if (!primary(e)) return;
+			track(e, press);
+			pointer.down = pointer.pressed = true;
+		}, true);
+		addEventListener("pointermove", (e) => {
+			if (e.pointerType === "mouse") pointer.touch = false;
+			if (e.isPrimary) track(e);
+		}, true);
+		for (const type of ["pointerup", "pointercancel"]) {
+			addEventListener(type, (e) => {
+				// A cancel (say, the system taking over a touch) has no button.
+				if (!e.isPrimary || !pointer.down || (type === "pointerup" && e.button !== 0)) return;
+				track(e, release);
+				pointer.down = false;
+				pointer.released = true;
+			}, true);
+		}
+
 		// Right-click cancels placement in the game, so don't open the browser menu.
 		Module.canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+		// iOS Safari pinch-zooms the page despite user-scalable=no.
+		document.addEventListener("gesturestart", (e) => e.preventDefault());
 	</script>
 	{{{ SCRIPT }}}
 </body>

@@ -13,6 +13,7 @@ import "core:math/rand"
 import "core:slice"
 import "core:testing"
 import "core:time"
+import rl "vendor:raylib"
 
 WEST_ROW5 :: Portal{cell = {0, 5}, dir = {-1, 0}}
 EAST_ROW5 :: Portal{cell = {COLS - 1, 5}, dir = {1, 0}}
@@ -39,14 +40,35 @@ teardown :: proc() {
 	delete(route)
 	g = {}
 	route = nil
+	view = {
+		scale = 1,
+		dpr   = 1,
+	}
 }
 
-// Places a tower the same way a click does. Returns whether it was built.
+// Places a tower directly, skipping the shop. Returns whether it was built.
 build :: proc(v: [2]int, kind := Tower_Kind.Pulse) -> bool {
 	g.place_kind = kind
-	n := len(g.towers)
-	place_tower(v)
-	return len(g.towers) == n + 1
+	return place_tower(v)
+}
+
+// A press and a release at game positions, like a mouse drag or a finger
+// sliding across the screen.
+drag :: proc(from, to: Vec2) {
+	pointer_pressed(from)
+	pointer_released(to)
+}
+
+tap :: proc(p: Vec2) {
+	drag(p, p)
+}
+
+rect_center :: proc(r: rl.Rectangle) -> Vec2 {
+	return {r.x + r.width / 2, r.y + r.height / 2}
+}
+
+shop_center :: proc(k: Tower_Kind) -> Vec2 {
+	return rect_center(shop_rect(int(k)))
 }
 
 // Runs one wave through `update`, like the game loop minus input and drawing.
@@ -509,4 +531,169 @@ strong_maze_survives_ten_waves :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(g.enemies), 0)
 	}
 	testing.expect_value(t, g.wave, 10)
+}
+
+// --- Screen scaling and pointer input ---------------------------------------
+
+@(test)
+view_fits_and_centres_the_game :: proc(t: ^testing.T) {
+	// The size the game is laid out for: drawn 1:1.
+	scale, offset := fit_view(SCREEN_W, SCREEN_H)
+	testing.expect_value(t, scale, 1)
+	testing.expect_value(t, offset, Vec2{0, 0})
+
+	// A wider screen: full height, bars left and right.
+	scale, offset = fit_view(SCREEN_W * 2, SCREEN_H)
+	testing.expect_value(t, scale, 1)
+	testing.expect_value(t, offset, Vec2{SCREEN_W / 2, 0})
+
+	// A phone in landscape (852x390 CSS pixels at 2x): height limits the size.
+	scale, offset = fit_view(1704, 780)
+	testing.expect_value(t, scale, f32(780) / SCREEN_H)
+	testing.expect_value(t, offset.y, 0)
+	testing.expect(t, offset.x > 0)
+
+	// Screen positions map back onto the game area.
+	view.scale, view.offset = scale, offset
+	defer view = {
+		scale = 1,
+		dpr   = 1,
+	}
+	corner := screen_to_game(offset + Vec2{SCREEN_W, SCREEN_H} * scale)
+	testing.expect(t, abs(corner.x - SCREEN_W) < 0.01 && abs(corner.y - SCREEN_H) < 0.01)
+
+	// At 2 device pixels per CSS pixel, that phone counts as a small screen.
+	view.dpr = 2
+	testing.expect(t, compact())
+}
+
+@(test)
+drag_from_shop_builds_where_released :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	money := g.money
+	drag(shop_center(.Frost), vertex_pos({5, 4}) + {6, -5}) // near enough to snap
+	testing.expect_value(t, len(g.towers), 1)
+	testing.expect_value(t, g.towers[0].kind, Tower_Kind.Frost)
+	testing.expect_value(t, g.towers[0].vert, [2]int{5, 4})
+	testing.expect_value(t, g.money, money - tower_cost(.Frost))
+	testing.expect(t, !g.placing, "one drag builds one tower")
+}
+
+@(test)
+tap_shop_then_board_builds :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	tap(shop_center(.Cannon))
+	testing.expect(t, g.placing, "tapping the shop gets ready to place")
+	testing.expect_value(t, len(g.towers), 0)
+	tap(vertex_pos({7, 7}))
+	testing.expect_value(t, tower_at({7, 7}), 0)
+	testing.expect(t, !g.placing)
+
+	// Shift (desktop) keeps placing the same tower.
+	tap(shop_center(.Pulse))
+	pointer_pressed(vertex_pos({9, 7}))
+	pointer_released(vertex_pos({9, 7}), keep_placing = true)
+	testing.expect(t, tower_at({9, 7}) >= 0)
+	testing.expect(t, g.placing)
+}
+
+@(test)
+placing_cancels :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	// Tapping the selected shop item again.
+	tap(shop_center(.Pulse))
+	tap(shop_center(.Pulse))
+	testing.expect(t, !g.placing, "second tap on the same tower cancels")
+
+	// Tapping a different one switches instead.
+	tap(shop_center(.Pulse))
+	tap(shop_center(.Frost))
+	testing.expect(t, g.placing)
+	testing.expect_value(t, g.place_kind, Tower_Kind.Frost)
+
+	// Letting go of a drag off the board.
+	drag(shop_center(.Pulse), {FIELD_W + 100, SCREEN_H - 150})
+	testing.expect(t, !g.placing)
+	testing.expect_value(t, len(g.towers), 0)
+
+	// A spot that can't be built on keeps placing, to try somewhere else.
+	testing.expect(t, build({3, 3}))
+	drag(shop_center(.Pulse), vertex_pos({3, 3}))
+	testing.expect_value(t, len(g.towers), 1)
+	testing.expect(t, g.placing)
+}
+
+@(test)
+shop_is_locked_during_a_wave :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	tap(rect_center(start_rect()))
+	testing.expect(t, g.wave_active, "the START button starts a wave")
+	drag(shop_center(.Pulse), vertex_pos({5, 5}))
+	testing.expect(t, !g.placing)
+	testing.expect_value(t, len(g.towers), 0)
+}
+
+@(test)
+walls_need_two_taps_to_remove :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	a, b := [2]int{6, 2}, [2]int{6, 6}
+	testing.expect(t, build(a))
+	testing.expect(t, build(b))
+	drag(vertex_pos(a), vertex_pos(b))
+	testing.expect_value(t, len(g.walls), 1)
+
+	mid := (vertex_pos(a) + vertex_pos(b)) / 2
+	tap(mid)
+	testing.expect_value(t, len(g.walls), 1)
+	testing.expect(t, is_wall_selected(g.walls[0]), "first tap picks the wall")
+
+	// Tapping somewhere else drops the pick.
+	tap(vertex_pos({12, 8}))
+	testing.expect(t, g.wall_sel == nil)
+	tap(mid)
+	tap(mid + {3, 0}) // fingers don't land twice in the same spot
+	testing.expect_value(t, len(g.walls), 0)
+	testing.expect(t, g.wall_sel == nil)
+	expect_layout_consistent(t)
+}
+
+@(test)
+finger_reaches_further_than_mouse :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	a, b := [2]int{6, 2}, [2]int{6, 6}
+	testing.expect(t, build(a))
+	testing.expect(t, build(b))
+	testing.expect(t, make_walls(a, b))
+	near := (vertex_pos(a) + vertex_pos(b)) / 2 + {18, 0}
+	testing.expect_value(t, wall_under(near), -1)
+	view.touch = true
+	testing.expect_value(t, wall_under(near), 0)
+}
+
+@(test)
+game_over_tap_restarts_after_a_moment :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	g.lives = 1
+	start_wave()
+	for g.state == .Playing {update(1.0 / 60)}
+	tap(vertex_pos({5, 5}))
+	testing.expect(t, g.state == .Game_Over, "a tap right at the end is ignored")
+	for _ in 0 ..< 70 {update(1.0 / 60)}
+	tap(vertex_pos({5, 5}))
+	testing.expect(t, g.state == .Playing)
+	testing.expect_value(t, g.wave, 0)
 }

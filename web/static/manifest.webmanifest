@@ -1,0 +1,15 @@
+{
+	"name": "Geo Defense",
+	"short_name": "Geo Defense",
+	"description": "A geometric tower defense game.",
+	"start_url": "./",
+	"scope": "./",
+	"display": "fullscreen",
+	"orientation": "landscape",
+	"background_color": "#0c0c20",
+	"theme_color": "#0c0c20",
+	"icons": [
+		{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+		{ "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+	]
+}

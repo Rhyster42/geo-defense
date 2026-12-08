@@ -106,12 +106,13 @@ jobs:
         run: ./deploy_web.sh
 
       # The live site serves exactly the files just built, with the content
-      # type browsers need to load the wasm.
+      # types browsers need to load the wasm and the home-screen manifest.
       - name: Smoke test
         env:
           SITE_URL: ${{ vars.SITE_URL }}
         run: |
-          for f in index.html index.js index.wasm; do
+          for path in build/web/*; do
+            f=$(basename "$path")
             url="$SITE_URL/${f/index.html/}"
             live=$(curl -fsS "$url" | sha256sum | cut -d' ' -f1)
             built=$(sha256sum "build/web/$f" | cut -d' ' -f1)
@@ -121,9 +122,14 @@ jobs:
             fi
             echo "ok  $url"
           done
-          type=$(curl -fsSI "$SITE_URL/index.wasm" | tr -d '\r' | awk -F': ' 'tolower($1) == "content-type" {print $2}')
-          if [[ "$type" != "application/wasm" ]]; then
-            echo "::error::index.wasm is served as '$type', not application/wasm"
-            exit 1
-          fi
-          echo "ok  index.wasm is application/wasm"
+          # CloudFront sends nosniff, so browsers go by these types alone.
+          check_type() {
+            type=$(curl -fsSI "$SITE_URL/$1" | tr -d '\r' | awk -F': ' 'tolower($1) == "content-type" {print $2}')
+            if [[ "$type" != "$2" ]]; then
+              echo "::error::$1 is served as '$type', not $2"
+              exit 1
+            fi
+            echo "ok  $1 is $2"
+          }
+          check_type index.wasm application/wasm
+          check_type manifest.webmanifest application/manifest+json

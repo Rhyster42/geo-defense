@@ -29,6 +29,8 @@ for f in "$DIR"/*; do
 		*.html) type="text/html; charset=utf-8" ;;
 		*.js) type="text/javascript; charset=utf-8" ;;
 		*.wasm) type="application/wasm" ;;
+		*.webmanifest) type="application/manifest+json" ;;
+		*.png) type="image/png" ;;
 		*) echo "Don't know the content type for $name" >&2; exit 1 ;;
 	esac
 	aws s3 cp "$f" "s3://$BUCKET/$name" --content-type "$type" --cache-control "$CACHE" --no-progress

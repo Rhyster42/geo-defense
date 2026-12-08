@@ -2,16 +2,48 @@ package main
 
 import rl "vendor:raylib"
 
+// Mouse and touch share one path: a press and a release at positions in game
+// units (see view.odin), so a tap is a click and a drag is a mouse drag.
+
+// The left mouse button or first finger, in screen pixels. Each platform's
+// poll_pointer fills it in once per frame (main_desktop.odin, main_web.odin).
+Pointer :: struct {
+	pos:         Vec2,
+	down:        bool,
+	// Went down / came up since the last frame. Both can be set at once when
+	// a quick tap fits inside a single frame.
+	pressed:     bool,
+	released:    bool,
+	// Where those happened, which can differ from `pos` if the pointer moved
+	// again before the frame.
+	press_pos:   Vec2,
+	release_pos: Vec2,
+}
+
+pointer: Pointer
+
 shop_rect :: proc(i: int) -> rl.Rectangle {
 	return {FIELD_W + 16, f32(HUD_H + 40 + i * 84), 224, 74}
 }
 
 upgrade_rect :: proc() -> rl.Rectangle {
-	return {FIELD_W + 16, f32(HUD_H + 400), 224, 44}
+	return {FIELD_W + 16, f32(HUD_H + 396), 224, 52}
 }
 
 sell_rect :: proc() -> rl.Rectangle {
-	return {FIELD_W + 16, f32(HUD_H + 454), 224, 44}
+	return {FIELD_W + 16, f32(HUD_H + 456), 224, 52}
+}
+
+start_rect :: proc() -> rl.Rectangle {
+	return {FIELD_W + 16, SCREEN_H - 76, 224, 60}
+}
+
+speed_rect :: proc() -> rl.Rectangle {
+	return {930, 12, 180, 56}
+}
+
+on_board :: proc(p: Vec2) -> bool {
+	return p.x >= 0 && p.x < FIELD_W && p.y >= HUD_H && p.y < SCREEN_H
 }
 
 // Upgrades don't change the route, so they're allowed mid-wave.
@@ -34,6 +66,7 @@ sell_selected :: proc() {
 	burst(vertex_pos(t.vert), tower_color(t.kind), 12, 180)
 	ordered_remove(&g.towers, g.selected)
 	g.selected = -1
+	g.wall_sel = nil
 	remove_walls_at(t.vert)
 }
 
@@ -42,81 +75,148 @@ pick_shop :: proc(k: Tower_Kind) {
 	g.placing = true
 	g.place_kind = k
 	g.selected = -1
+	g.wall_sel = nil
 }
 
-place_tower :: proc(v: [2]int) {
+place_tower :: proc(v: [2]int) -> bool {
 	cost := tower_cost(g.place_kind)
-	if !can_build(v) || g.money < cost {return}
+	if !can_build(v) || g.money < cost {return false}
 	g.money -= cost
 	append(&g.towers, Tower{kind = g.place_kind, vert = v, level = 1, spent = cost})
 	split_walls_at(v)
 	burst(vertex_pos(v), tower_color(g.place_kind), 14, 200)
-	if !rl.IsKeyDown(.LEFT_SHIFT) {g.placing = false}
+	return true
+}
+
+toggle_speed :: proc() {
+	g.speed = g.speed == 1 ? 2 : 1
+}
+
+cancel :: proc() {
+	g.placing = false
+	g.selected = -1
+	g.dragging = false
+	g.wall_sel = nil
 }
 
 handle_input :: proc() {
 	if rl.IsKeyPressed(.R) {reset_game(); return}
-	if g.state != .Playing {return}
 
-	if rl.IsKeyPressed(.SPACE) {start_wave()}
-	if rl.IsKeyPressed(.F) {g.speed = g.speed == 1 ? 2 : 1}
-	if rl.IsKeyPressed(.ONE) {pick_shop(.Pulse)}
-	if rl.IsKeyPressed(.TWO) {pick_shop(.Frost)}
-	if rl.IsKeyPressed(.THREE) {pick_shop(.Cannon)}
-	if rl.IsKeyPressed(.U) {upgrade_selected()}
-	if rl.IsKeyPressed(.S) {sell_selected()}
-	if rl.IsKeyPressed(.ESCAPE) || rl.IsMouseButtonPressed(.RIGHT) {
-		g.placing = false
-		g.selected = -1
-		g.dragging = false
+	if g.state == .Playing {
+		if rl.IsKeyPressed(.SPACE) {start_wave()}
+		if rl.IsKeyPressed(.F) {toggle_speed()}
+		if rl.IsKeyPressed(.ONE) {pick_shop(.Pulse)}
+		if rl.IsKeyPressed(.TWO) {pick_shop(.Frost)}
+		if rl.IsKeyPressed(.THREE) {pick_shop(.Cannon)}
+		if rl.IsKeyPressed(.U) {upgrade_selected()}
+		if rl.IsKeyPressed(.S) {sell_selected()}
+		if rl.IsKeyPressed(.ESCAPE) || rl.IsMouseButtonPressed(.RIGHT) {cancel()}
 	}
 
-	if rl.IsMouseButtonPressed(.LEFT) {handle_press()}
+	if pointer.pressed {pointer_pressed(screen_to_game(pointer.press_pos))}
 	// Checked after the press so a tap that starts and ends in one frame still lands.
-	if rl.IsMouseButtonReleased(.LEFT) && g.dragging {finish_drag()}
+	// Shift keeps placing the same tower after one is built.
+	if pointer.released {pointer_released(screen_to_game(pointer.release_pos), rl.IsKeyDown(.LEFT_SHIFT))}
 }
 
-handle_press :: proc() {
-	m := rl.GetMousePosition()
-
-	if m.x >= FIELD_W {
-		for k in Tower_Kind {
-			if rl.CheckCollisionPointRec(m, shop_rect(int(k))) {pick_shop(k)}
-		}
-		if g.selected >= 0 {
-			if rl.CheckCollisionPointRec(m, upgrade_rect()) {upgrade_selected()}
-			if rl.CheckCollisionPointRec(m, sell_rect()) {sell_selected()}
-		}
+pointer_pressed :: proc(p: Vec2) {
+	g.press = .None
+	if g.state == .Game_Over {
+		if g.time - g.over_at >= RESTART_DELAY {reset_game()}
 		return
 	}
 
-	v, vd, ok := mouse_vertex()
-	if !ok {return}
-	if g.placing {
-		place_tower(v)
+	if rl.CheckCollisionPointRec(p, speed_rect()) {
+		toggle_speed()
 		return
 	}
+	if p.x >= FIELD_W {
+		press_panel(p)
+		return
+	}
+	if !on_board(p) {return}
+	g.press = .Board
+
+	// While placing, the tower goes down where the pointer is let go, so a
+	// finger can slide the preview into place first.
+	if g.placing {return}
+
+	v, vd := vertex_near(p)
 	// Pressing a tower starts a drag: release on the same tower selects it,
 	// release on another tower in line builds a wall.
-	if tower_at(v) >= 0 && vd <= TOWER_HIT {
+	if tower_at(v) >= 0 && vd <= tower_hit() {
 		g.dragging = true
 		g.drag_from = v
+		g.wall_sel = nil
 		return
 	}
-	// Walls are free, so tapping one just removes it.
+	// Walls are free, so removing one takes just two taps: one to pick it,
+	// one to confirm.
 	if !g.wave_active {
-		if wi := wall_at_point(m); wi >= 0 {
-			remove_wall(wi)
+		if wi := wall_at_point(p); wi >= 0 {
+			w := g.walls[wi]
+			if is_wall_selected(w) {
+				remove_wall(wi)
+				g.wall_sel = nil
+			} else {
+				g.wall_sel = w
+				g.selected = -1
+			}
 			return
 		}
 	}
 	g.selected = -1
+	g.wall_sel = nil
 }
 
-finish_drag :: proc() {
+press_panel :: proc(p: Vec2) {
+	for k in Tower_Kind {
+		if rl.CheckCollisionPointRec(p, shop_rect(int(k))) && !g.wave_active {
+			g.press = .Shop
+			g.press_was_placing = g.placing && g.place_kind == k
+			pick_shop(k)
+			return
+		}
+	}
+	if g.selected >= 0 {
+		if rl.CheckCollisionPointRec(p, upgrade_rect()) {upgrade_selected()}
+		if rl.CheckCollisionPointRec(p, sell_rect()) {sell_selected()}
+	}
+	if rl.CheckCollisionPointRec(p, start_rect()) {start_wave()}
+}
+
+pointer_released :: proc(p: Vec2, keep_placing := false) {
+	press := g.press
+	g.press = .None
+	if g.dragging {
+		finish_drag(p)
+		return
+	}
+	if !g.placing || press == .None {return}
+
+	// A press on a shop item or the board, then let go on the board: build
+	// there. That covers dragging a tower out of the shop, and clicking or
+	// tapping the shop and then the board.
+	if on_board(p) {
+		v, _ := vertex_near(p)
+		// A spot that can't be built on leaves placing on, to try elsewhere.
+		if place_tower(v) && !keep_placing {g.placing = false}
+		return
+	}
+	// Let go on the shop item that was pressed: stay ready to place, unless
+	// it was already selected, in which case the second tap cancels.
+	if press == .Shop && rl.CheckCollisionPointRec(p, shop_rect(int(g.place_kind))) {
+		if g.press_was_placing {g.placing = false}
+		return
+	}
+	// Let go anywhere else: cancel.
+	g.placing = false
+}
+
+finish_drag :: proc(p: Vec2) {
 	g.dragging = false
-	v, _, ok := mouse_vertex()
-	if !ok {return}
+	if !on_board(p) {return}
+	v, _ := vertex_near(p)
 	if v == g.drag_from {
 		g.selected = tower_at(v)
 	} else {

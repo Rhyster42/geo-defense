@@ -22,6 +22,13 @@ SCREEN_H :: HUD_H + FIELD_H
 TOWER_HIT :: 26
 // Pointer distance (px) from a wall line that counts as touching the wall.
 WALL_HIT :: 14
+// The same for fingers. Intersections are TILE apart, so these stay under half that.
+TOWER_HIT_TOUCH :: 30
+WALL_HIT_TOUCH :: 22
+
+// Seconds the game-over screen ignores taps, so a tap already on its way
+// when the last life goes doesn't restart before the player sees the result.
+RESTART_DELAY :: 1.0
 
 Vec2 :: rl.Vector2
 
