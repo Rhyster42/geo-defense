@@ -1,0 +1,10 @@
+# Provider downloads; .terraform.lock.hcl is committed.
+.terraform/
+
+# Bootstrap keeps its state locally; site state lives in S3.
+*.tfstate
+*.tfstate.*
+
+# Per-person settings: your domain, alert email, and state bucket name.
+terraform.tfvars
+backend.hcl

@@ -1,0 +1,8 @@
+# Copy to terraform.tfvars (gitignored) and fill in.
+
+domain_name = "geo.example.com"
+zone_name   = "example.com"
+
+# Optional: cost alerts by email. Leave empty to skip.
+budget_alert_email = ""
+monthly_budget_usd = 5
