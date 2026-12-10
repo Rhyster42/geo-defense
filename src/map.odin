@@ -1,151 +1,284 @@
 package main
 
+import "base:runtime"
 import "core:math"
 import "core:math/rand"
 import rl "vendor:raylib"
 
-// Cells are the 16x10 squares enemies walk through.
-// Vertices are the 17x11 grid intersections towers sit on.
-// Walls run along grid lines between two vertices and block movement
+// The board is a hexagon cut into triangles.
+//
+// Vertices are the triangle corners towers sit on. They use axial coordinates
+// (q, r) with (0, 0) in the middle of the board: q steps right along a row,
+// r steps down-right to the next row.
+//
+// Cells are the triangles enemies walk through. {q, r, 0} points down, with
+// corners (q,r), (q+1,r), (q,r+1); {q, r, 1} points up, with corners
+// (q+1,r), (q,r+1), (q+1,r+1).
+//
+// Walls run along triangle edges between two vertices and block movement
 // between the cells on either side of them.
 //
 // Enemies come in through the entrance, a gap in the border, and walk to the
-// base, a cell on the board. Reaching it costs lives.
+// base: the six triangles around one vertex. Reaching it costs lives.
 
-// Fewest steps between the entrance cell and the base, so the route is never trivial.
-BASE_MIN_DIST :: 8
+Cell :: [3]int
 
-// A gap in the board border where enemies enter.
-// `dir` points out of the board.
+// Directions an edge runs from its first vertex to its second: right,
+// down-right, down-left. With their opposites they're a vertex's six neighbours.
+EDGE_DIRS :: [3][2]int{{1, 0}, {0, 1}, {-1, 1}}
+HEX_DIRS :: [6][2]int{{1, 0}, {0, 1}, {-1, 1}, {-1, 0}, {0, -1}, {1, -1}}
+
+VERT_COUNT :: 3 * HEX_N * HEX_N + 3 * HEX_N + 1
+CELL_COUNT :: 6 * HEX_N * HEX_N
+BORDER_COUNT :: 6 * HEX_N
+// Vertex and cell coordinates run from -HEX_N to HEX_N; arrays index them +HEX_N.
+SPAN :: 2 * HEX_N + 1
+
+// Fewest pixels between the entrance and the base, so the route is never trivial.
+BASE_MIN_DIST :: 5 * TRI
+
+// A gap in the border where enemies enter: a border edge and the cell inside it.
 Portal :: struct {
-	cell: [2]int,
-	dir:  [2]int,
+	a, b: [2]int,
+	cell: Cell,
 }
 
-DIRS :: [4][2]int{{1, 0}, {0, 1}, {-1, 0}, {0, -1}}
+// One side of a cell: the edge's two vertices and the cell across it.
+Side :: struct {
+	a, b: [2]int,
+	next: Cell,
+}
 
-// wall_v[x][y]: wall on vertical line x between rows y and y+1 (blocks (x-1,y) <-> (x,y)).
-// wall_h[x][y]: wall on horizontal line y between cols x and x+1 (blocks (x,y-1) <-> (x,y)).
-wall_v: [COLS + 1][ROWS]bool
-wall_h: [COLS][ROWS + 1]bool
+// Everything on the board, worked out once at startup.
+all_verts: [VERT_COUNT][2]int
+all_cells: [CELL_COUNT]Cell
+border_edges: [BORDER_COUNT]Portal
 
-// Steps from each cell to the base, -1 when the base can't be reached.
-flow_dist: [COLS][ROWS]int
+// blocked[d][x][y]: wall on the edge from vertex (x,y) - HEX_N in direction EDGE_DIRS[d].
+blocked: [3][SPAN][SPAN]bool
+
+// Steps from each cell to the base, -1 when the base can't be reached. Read with dist_at.
+flow_dist: [SPAN][SPAN][2]int
 
 // Cells enemies walk from the entrance to the base, in order.
-route: [dynamic][2]int
-route_on: [COLS][ROWS]bool
+route: [dynamic]Cell
+route_on: [SPAN][SPAN][2]bool
 route_ok: bool
 
-cell_center :: proc(c: [2]int) -> Vec2 {
-	return {f32(BOARD_X + c.x * TILE + TILE / 2), f32(BOARD_Y + c.y * TILE + TILE / 2)}
+@(init)
+init_board :: proc "contextless" () {
+	context = runtime.default_context()
+	nv, nc, nb := 0, 0, 0
+	for r in -HEX_N ..= HEX_N {
+		for q in -HEX_N ..= HEX_N {
+			if in_verts({q, r}) {
+				all_verts[nv] = {q, r}
+				nv += 1
+			}
+			for z in 0 ..= 1 {
+				c := Cell{q, r, z}
+				if !in_grid(c) {continue}
+				all_cells[nc] = c
+				nc += 1
+				for s in cell_sides(c) {
+					if in_grid(s.next) {continue}
+					border_edges[nb] = {s.a, s.b, c}
+					nb += 1
+				}
+			}
+		}
+	}
+	assert(nv == VERT_COUNT && nc == CELL_COUNT && nb == BORDER_COUNT)
+}
+
+// Rings out from the middle of the board: 0 for the middle, HEX_N on the border.
+hex_dist :: proc "contextless" (v: [2]int) -> int {
+	return max(abs(v.x), abs(v.y), abs(v.x + v.y))
+}
+
+in_verts :: proc "contextless" (v: [2]int) -> bool {
+	return hex_dist(v) <= HEX_N
+}
+
+cell_verts :: proc "contextless" (c: Cell) -> [3][2]int {
+	if c.z == 0 {return {{c.x, c.y}, {c.x + 1, c.y}, {c.x, c.y + 1}}}
+	return {{c.x + 1, c.y}, {c.x, c.y + 1}, {c.x + 1, c.y + 1}}
+}
+
+in_grid :: proc "contextless" (c: Cell) -> bool {
+	if c.z != 0 && c.z != 1 {return false}
+	for v in cell_verts(c) {
+		if !in_verts(v) {return false}
+	}
+	return true
+}
+
+cell_sides :: proc "contextless" (c: Cell) -> [3]Side {
+	q, r := c.x, c.y
+	if c.z == 0 {
+		return {
+			{{q, r}, {q + 1, r}, {q, r - 1, 1}},
+			{{q, r}, {q, r + 1}, {q - 1, r, 1}},
+			{{q + 1, r}, {q, r + 1}, {q, r, 1}},
+		}
+	}
+	return {
+		{{q, r + 1}, {q + 1, r + 1}, {q, r + 1, 0}},
+		{{q + 1, r}, {q + 1, r + 1}, {q + 1, r, 0}},
+		{{q + 1, r}, {q, r + 1}, {q, r, 0}},
+	}
+}
+
+// The two cells either side of the edge between neighbouring vertices a and b.
+// One is off the board when the edge is on the border.
+edge_cells :: proc(a, b: [2]int) -> [2]Cell {
+	d, v := edge_slot(a, b)
+	switch d {
+	case 0: return {{v.x, v.y, 0}, {v.x, v.y - 1, 1}}
+	case 1: return {{v.x, v.y, 0}, {v.x - 1, v.y, 1}}
+	}
+	return {{v.x - 1, v.y, 0}, {v.x - 1, v.y, 1}}
+}
+
+is_border_edge :: proc(a, b: [2]int) -> bool {
+	cs := edge_cells(a, b)
+	return in_grid(cs[0]) != in_grid(cs[1])
+}
+
+// Where the edge between neighbouring vertices a and b is kept: its
+// direction in EDGE_DIRS and the vertex it starts from.
+edge_slot :: proc(a, b: [2]int) -> (d: int, from: [2]int) {
+	for dir, i in EDGE_DIRS {
+		if b - a == dir {return i, a}
+		if a - b == dir {return i, b}
+	}
+	panic("vertices aren't neighbours")
+}
+
+edge_blocked :: proc(a, b: [2]int) -> bool {
+	d, v := edge_slot(a, b)
+	return blocked[d][v.x + HEX_N][v.y + HEX_N]
+}
+
+block_edge :: proc(a, b: [2]int) {
+	d, v := edge_slot(a, b)
+	blocked[d][v.x + HEX_N][v.y + HEX_N] = true
+}
+
+dist_at :: proc(c: Cell) -> int {
+	return flow_dist[c.x + HEX_N][c.y + HEX_N][c.z]
+}
+
+is_route :: proc(c: Cell) -> bool {
+	return route_on[c.x + HEX_N][c.y + HEX_N][c.z]
 }
 
 vertex_pos :: proc(v: [2]int) -> Vec2 {
-	return {f32(BOARD_X + v.x * TILE), f32(BOARD_Y + v.y * TILE)}
+	return {BOARD_CX + TRI * (f32(v.x) + f32(v.y) / 2), BOARD_CY + TRI * SQRT3 / 2 * f32(v.y)}
 }
 
-in_grid :: proc(c: [2]int) -> bool {
-	return c.x >= 0 && c.x < COLS && c.y >= 0 && c.y < ROWS
+cell_center :: proc(c: Cell) -> Vec2 {
+	vs := cell_verts(c)
+	return (vertex_pos(vs[0]) + vertex_pos(vs[1]) + vertex_pos(vs[2])) / 3
 }
 
-in_verts :: proc(v: [2]int) -> bool {
-	return v.x >= 0 && v.x <= COLS && v.y >= 0 && v.y <= ROWS
-}
-
-// Nearest intersection to a point on the board, and how far away it is.
+// Nearest vertex to a point, and how far away it is. Can be off the board.
 vertex_near :: proc(p: Vec2) -> (v: [2]int, dist: f32) {
-	v = {
-		int(math.round((p.x - BOARD_X) / TILE)),
-		int(math.round((p.y - BOARD_Y) / TILE)),
+	fr := (p.y - BOARD_CY) / (TRI * SQRT3 / 2)
+	fq := (p.x - BOARD_CX) / TRI - fr / 2
+	fs := -fq - fr
+	q, r, s := math.round(fq), math.round(fr), math.round(fs)
+	// Rounding all three can leave them not summing to zero; fix the one
+	// that moved most.
+	dq, dr, ds := abs(q - fq), abs(r - fr), abs(s - fs)
+	if dq > dr && dq > ds {
+		q = -r - s
+	} else if dr > ds {
+		r = -q - s
 	}
-	v.x = clamp(v.x, 0, COLS)
-	v.y = clamp(v.y, 0, ROWS)
+	v = {int(q), int(r)}
 	return v, rl.Vector2Distance(p, vertex_pos(v))
 }
 
-// Middle of the border segment a portal opens through.
 portal_mid :: proc(p: Portal) -> Vec2 {
-	return cell_center(p.cell) + Vec2{f32(p.dir.x), f32(p.dir.y)} * (TILE / 2)
+	return (vertex_pos(p.a) + vertex_pos(p.b)) / 2
+}
+
+// Unit vector pointing out of the board through the portal.
+portal_out :: proc(p: Portal) -> Vec2 {
+	return rl.Vector2Normalize(portal_mid(p) - cell_center(p.cell))
 }
 
 // Point just outside the board where enemies appear.
 portal_outside :: proc(p: Portal) -> Vec2 {
-	return cell_center(p.cell) + Vec2{f32(p.dir.x), f32(p.dir.y)} * TILE
+	return portal_mid(p) + portal_out(p) * STEP
 }
 
-is_entrance :: proc(c: [2]int, dir: [2]int) -> bool {
-	return g.entrance.cell == c && g.entrance.dir == dir
+is_entrance :: proc(a, b: [2]int) -> bool {
+	e := g.entrance
+	return (e.a == a && e.b == b) || (e.a == b && e.b == a)
 }
 
-// The base's four corners. They work as wall posts with or without a tower on them.
-base_corners :: proc() -> [4][2]int {
-	b := g.base
-	return {b, b + {1, 0}, b + {0, 1}, b + {1, 1}}
+// The ring of six vertices around the base. They work as wall posts with or
+// without a tower on them.
+base_corners :: proc() -> (out: [6][2]int) {
+	for d, i in HEX_DIRS {out[i] = g.base + d}
+	return
 }
 
 is_base_corner :: proc(v: [2]int) -> bool {
-	d := v - g.base
-	return (d.x == 0 || d.x == 1) && (d.y == 0 || d.y == 1)
+	return hex_dist(v - g.base) == 1
 }
 
-random_portal :: proc() -> Portal {
-	switch rand.int_max(4) {
-	case 0: return {cell = {0, rand.int_max(ROWS)}, dir = {-1, 0}}
-	case 1: return {cell = {COLS - 1, rand.int_max(ROWS)}, dir = {1, 0}}
-	case 2: return {cell = {rand.int_max(COLS), 0}, dir = {0, -1}}
+is_base_cell :: proc(c: Cell) -> bool {
+	for v in cell_verts(c) {
+		if v == g.base {return true}
 	}
-	return {cell = {rand.int_max(COLS), ROWS - 1}, dir = {0, 1}}
+	return false
 }
 
-// Picked once per game: the entrance anywhere on the border, and the base at
-// least one cell in from the edge, so enemies can reach it from all four sides.
+// Picked once per game: the entrance anywhere on the border, and the base
+// with a ring of open board around it, so enemies can reach it from all sides.
 roll_map :: proc() {
-	g.entrance = random_portal()
+	g.entrance = border_edges[rand.int_max(BORDER_COUNT)]
 	for {
-		g.base = {1 + rand.int_max(COLS - 2), 1 + rand.int_max(ROWS - 2)}
-		d := g.base - g.entrance.cell
-		if abs(d.x) + abs(d.y) >= BASE_MIN_DIST {break}
+		g.base = all_verts[rand.int_max(VERT_COUNT)]
+		if hex_dist(g.base) > HEX_N - 2 {continue}
+		if rl.Vector2Distance(portal_mid(g.entrance), vertex_pos(g.base)) >= BASE_MIN_DIST {break}
 	}
 }
 
-// Can an enemy step from cell c in direction d?
-can_step :: proc(c: [2]int, d: [2]int) -> bool {
-	if !in_grid(c + d) {return false}
-	if d.x == 1 {return !wall_v[c.x + 1][c.y]}
-	if d.x == -1 {return !wall_v[c.x][c.y]}
-	if d.y == 1 {return !wall_h[c.x][c.y + 1]}
-	return !wall_h[c.x][c.y]
+// Can an enemy cross this side of its cell?
+can_cross :: proc(s: Side) -> bool {
+	return in_grid(s.next) && !edge_blocked(s.a, s.b)
 }
 
-// Rebuild wall edges, distances to the base, and the route. Call after any layout change.
+// Rebuild blocked edges, distances to the base, and the route. Call after any layout change.
 recompute_flow :: proc() {
-	wall_v = {}
-	wall_h = {}
+	blocked = {}
 	for w in g.walls {
-		if w.a.x == w.b.x {
-			for y in w.a.y ..< w.b.y {wall_v[w.a.x][y] = true}
-		} else {
-			for x in w.a.x ..< w.b.x {wall_h[x][w.a.y] = true}
-		}
+		step, n, _ := line_steps(w.a, w.b)
+		for k in 0 ..< n {block_edge(w.a + step * k, w.a + step * (k + 1))}
 	}
 
-	for x in 0 ..< COLS {
-		for y in 0 ..< ROWS {flow_dist[x][y] = -1}
+	for &plane in flow_dist {
+		for &row in plane {row = {-1, -1}}
 	}
-	queue: [COLS * ROWS][2]int
+	queue: [CELL_COUNT]Cell
 	head, tail := 0, 0
-	b := g.base
-	flow_dist[b.x][b.y] = 0
-	queue[tail] = b
-	tail += 1
+	for c in all_cells {
+		if !is_base_cell(c) {continue}
+		flow_dist[c.x + HEX_N][c.y + HEX_N][c.z] = 0
+		queue[tail] = c
+		tail += 1
+	}
 	for head < tail {
 		c := queue[head]
 		head += 1
-		for d in DIRS {
-			n := c + d
-			if can_step(c, d) && flow_dist[n.x][n.y] < 0 {
-				flow_dist[n.x][n.y] = flow_dist[c.x][c.y] + 1
+		for s in cell_sides(c) {
+			n := s.next
+			if can_cross(s) && dist_at(n) < 0 {
+				flow_dist[n.x + HEX_N][n.y + HEX_N][n.z] = dist_at(c) + 1
 				queue[tail] = n
 				tail += 1
 			}
@@ -155,36 +288,44 @@ recompute_flow :: proc() {
 	build_route()
 }
 
-// Direction to step from c toward the base. Keeps going in `dir` when that is
-// just as short, so enemies walk straight lines instead of staircases.
-next_step :: proc(c: [2]int, dir: [2]int) -> ([2]int, bool) {
-	d0 := flow_dist[c.x][c.y]
-	if d0 <= 0 {return {}, false}
-	if can_step(c, dir) {
-		n := c + dir
-		if flow_dist[n.x][n.y] == d0 - 1 {return dir, true}
+// Unit vector from cell a's centre to cell b's.
+step_dir :: proc(a, b: Cell) -> Vec2 {
+	return rl.Vector2Normalize(cell_center(b) - cell_center(a))
+}
+
+// Next cell from c toward the base. Of the equally short ways, takes the one
+// closest to `heading`, so enemies walk straight lines instead of wandering.
+// Steps between triangles zig-zag, so the heading is the sum of the last two.
+next_step :: proc(c: Cell, heading: Vec2) -> (next: Cell, ok: bool) {
+	d0 := dist_at(c)
+	if d0 <= 0 {return}
+	best := f32(-1e9)
+	for s in cell_sides(c) {
+		if !can_cross(s) || dist_at(s.next) != d0 - 1 {continue}
+		score := rl.Vector2DotProduct(step_dir(c, s.next), heading)
+		if score > best {
+			best = score
+			next = s.next
+			ok = true
+		}
 	}
-	for d in DIRS {
-		n := c + d
-		if can_step(c, d) && flow_dist[n.x][n.y] == d0 - 1 {return d, true}
-	}
-	return {}, false
+	return
 }
 
 build_route :: proc() {
 	clear(&route)
 	route_on = {}
-	s := g.entrance.cell
-	route_ok = flow_dist[s.x][s.y] >= 0
+	c := g.entrance.cell
+	route_ok = dist_at(c) >= 0
 	if !route_ok {return}
-	c := s
-	dir := -g.entrance.dir
+	prev := -portal_out(g.entrance)
+	last := prev
 	for {
 		append(&route, c)
-		route_on[c.x][c.y] = true
-		d, ok := next_step(c, dir)
+		route_on[c.x + HEX_N][c.y + HEX_N][c.z] = true
+		n, ok := next_step(c, prev + last)
 		if !ok {break}
-		dir = d
-		c += d
+		prev, last = last, step_dir(c, n)
+		c = n
 	}
 }

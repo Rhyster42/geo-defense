@@ -1,12 +1,12 @@
 package main
 
-import "core:math"
+import rl "vendor:raylib"
 
-// A wall between two posts in the same row or column. A post is a tower or
-// one of the base's corners (which needs no tower).
-// Always stored with a <= b, and never passes over another post: a wall
-// dragged across posts is split at each one, so selling a tower removes
-// exactly the walls attached to it.
+// A wall between two posts on one straight line of triangle edges. A post is a
+// tower or one of the base's corners (which needs no tower).
+// Always stored with a before b (see vert_less), and never passes over another
+// post: a wall dragged across posts is split at each one, so selling a tower
+// removes exactly the walls attached to it.
 Wall :: struct {
 	a, b: [2]int,
 }
@@ -18,17 +18,32 @@ wall_index :: proc(a, b: [2]int) -> int {
 	return -1
 }
 
-// Walls along the board edge would only cover the entrance, so they aren't allowed.
-on_same_border :: proc(a, b: [2]int) -> bool {
-	if a.x == b.x {return a.x == 0 || a.x == COLS}
-	return a.y == 0 || a.y == ROWS
+// Reading order: row by row, left to right.
+vert_less :: proc(a, b: [2]int) -> bool {
+	return a.y < b.y || (a.y == b.y && a.x < b.x)
+}
+
+// When a and b are on one line of edges: the step from one vertex to the next
+// along it, and how many edges long it is.
+line_steps :: proc(a, b: [2]int) -> (step: [2]int, n: int, ok: bool) {
+	d := b - a
+	if d == {} {return}
+	if d.x != 0 && d.y != 0 && d.x != -d.y {return}
+	n = max(abs(d.x), abs(d.y))
+	return d / n, n, true
 }
 
 can_make_wall :: proc(a, b: [2]int) -> bool {
-	if g.wave_active || a == b {return false}
-	if a.x != b.x && a.y != b.y {return false}
-	if on_same_border(a, b) {return false}
-	return is_post(a) && is_post(b)
+	if g.wave_active {return false}
+	step, n, ok := line_steps(a, b)
+	if !ok || !is_post(a) || !is_post(b) {return false}
+	// Walls along the board edge would only cover the entrance.
+	if is_border_edge(a, a + step) {return false}
+	// Walls go round the base, not through it.
+	for k in 1 ..< n {
+		if a + step * k == g.base {return false}
+	}
+	return true
 }
 
 // Can a wall end here?
@@ -40,8 +55,8 @@ is_post :: proc(v: [2]int) -> bool {
 make_walls :: proc(a, b: [2]int) -> bool {
 	if !can_make_wall(a, b) {return false}
 	lo, hi := a, b
-	if hi.x < lo.x || hi.y < lo.y {lo, hi = hi, lo}
-	step := [2]int{math.sign(hi.x - lo.x), math.sign(hi.y - lo.y)}
+	if vert_less(hi, lo) {lo, hi = hi, lo}
+	step, _, _ := line_steps(lo, hi)
 	added := false
 	prev := lo
 	v := lo
@@ -61,8 +76,11 @@ make_walls :: proc(a, b: [2]int) -> bool {
 }
 
 wall_passes_through :: proc(w: Wall, v: [2]int) -> bool {
-	if w.a.x == w.b.x {return v.x == w.a.x && v.y > w.a.y && v.y < w.b.y}
-	return v.y == w.a.y && v.x > w.a.x && v.x < w.b.x
+	step, n, _ := line_steps(w.a, w.b)
+	for k in 1 ..< n {
+		if w.a + step * k == v {return true}
+	}
+	return false
 }
 
 // A tower was placed on v: split any wall running over it into two.
@@ -103,14 +121,10 @@ wall_at_point :: proc(m: Vec2) -> int {
 	best_d := wall_hit()
 	for w, i in g.walls {
 		a, b := vertex_pos(w.a), vertex_pos(w.b)
-		d: f32
-		if w.a.x == w.b.x {
-			if m.y < a.y || m.y > b.y {continue}
-			d = abs(m.x - a.x)
-		} else {
-			if m.x < a.x || m.x > b.x {continue}
-			d = abs(m.y - a.y)
-		}
+		ab := b - a
+		t := rl.Vector2DotProduct(m - a, ab) / rl.Vector2DotProduct(ab, ab)
+		if t < 0 || t > 1 {continue}
+		d := rl.Vector2Distance(m, a + ab * t)
 		if d <= best_d {
 			best_d = d
 			best = i

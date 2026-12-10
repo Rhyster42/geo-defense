@@ -12,8 +12,9 @@ Enemy :: struct {
 	id:      int,
 	kind:    Enemy_Kind,
 	pos:     Vec2,
-	cell:    [2]int, // cell whose centre the enemy is walking to
-	dir:     [2]int, // direction of the last step, to keep walking straight
+	cell:    Cell, // cell whose centre the enemy is walking to
+	// Directions of the last two steps, to keep walking straight (see next_step).
+	prev_dir, last_dir: Vec2,
 	hit_base: bool,  // reached the base; removed and charged next cleanup
 	hp:      f32,
 	max_hp:  f32,
@@ -51,8 +52,7 @@ find_enemy :: proc(id: int) -> ^Enemy {
 
 // Higher means closer to leaking. Towers target the highest.
 enemy_progress :: proc(e: Enemy) -> f32 {
-	steps := flow_dist[e.cell.x][e.cell.y]
-	return -(f32(steps) * TILE + rl.Vector2Distance(e.pos, cell_center(e.cell)))
+	return -(f32(dist_at(e.cell)) * STEP + rl.Vector2Distance(e.pos, cell_center(e.cell)))
 }
 
 spawn_enemy :: proc(k: Enemy_Kind) {
@@ -72,7 +72,8 @@ spawn_enemy :: proc(k: Enemy_Kind) {
 		kind = k,
 		pos = portal_outside(g.entrance),
 		cell = g.entrance.cell,
-		dir = -g.entrance.dir,
+		prev_dir = -portal_out(g.entrance),
+		last_dir = -portal_out(g.entrance),
 		hp = hp,
 		max_hp = hp,
 		speed = speed,
@@ -96,13 +97,13 @@ update_enemies :: proc(dt: f32) {
 			}
 			e.pos = target
 			step -= l
-			if e.cell == g.base {
+			if is_base_cell(e.cell) {
 				e.hit_base = true
 			} else {
-				nd, ok := next_step(e.cell, e.dir)
+				n, ok := next_step(e.cell, e.prev_dir + e.last_dir)
 				if !ok {break}
-				e.dir = nd
-				e.cell += nd
+				e.prev_dir, e.last_dir = e.last_dir, step_dir(e.cell, n)
+				e.cell = n
 			}
 		}
 	}
@@ -118,7 +119,7 @@ cleanup_enemies :: proc() {
 		} else if e.hit_base {
 			g.lives -= e.kind == .Hexagon ? 2 : 1
 			g.leak_flash = 0.4
-			burst(cell_center(g.base), COL_RED, 14, 220)
+			burst(vertex_pos(g.base), COL_RED, 14, 220)
 			unordered_remove(&g.enemies, i)
 		}
 	}

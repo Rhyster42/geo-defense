@@ -87,10 +87,10 @@ tower_at :: proc(v: [2]int) -> int {
 	return -1
 }
 
-// Towers sit on intersections, so they never block enemies; only walls do.
-// Building is only allowed between waves.
+// Towers sit on triangle corners, so they never block enemies; only walls do.
+// Building is only allowed between waves, and never in the middle of the base.
 can_build :: proc(v: [2]int) -> bool {
-	return !g.wave_active && in_verts(v) && tower_at(v) < 0
+	return !g.wave_active && in_verts(v) && v != g.base && tower_at(v) < 0
 }
 
 update_towers :: proc(dt: f32) {

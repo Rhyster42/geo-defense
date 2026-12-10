@@ -4,12 +4,8 @@ import "core:fmt"
 import "core:math"
 import rl "vendor:raylib"
 
-dir_vec :: proc(d: [2]int) -> Vec2 {
-	return {f32(d.x), f32(d.y)}
-}
-
-// Towers sit on grid corners, and enemies pass 32px from them when crossing
-// an edge, so shapes are kept to roughly an 18-20px radius.
+// Towers sit on triangle corners, and enemies pass about 31px from them when
+// crossing an edge, so shapes are kept to roughly an 18-20px radius.
 draw_tower_shape :: proc(kind: Tower_Kind, pos: Vec2, rot: f32, alpha: f32, flash: f32) {
 	col := tower_color(kind)
 	rl.DrawCircleV(pos, 24, rl.Fade(col, 0.10 * alpha))
@@ -52,37 +48,29 @@ border_seg :: proc(a, b: [2]int) {
 
 // Board edge, with a gap where the entrance is.
 draw_border :: proc() {
-	for x in 0 ..< COLS {
-		if !is_entrance({x, 0}, {0, -1}) {border_seg({x, 0}, {x + 1, 0})}
-		if !is_entrance({x, ROWS - 1}, {0, 1}) {border_seg({x, ROWS}, {x + 1, ROWS})}
-	}
-	for y in 0 ..< ROWS {
-		if !is_entrance({0, y}, {-1, 0}) {border_seg({0, y}, {0, y + 1})}
-		if !is_entrance({COLS - 1, y}, {1, 0}) {border_seg({COLS, y}, {COLS, y + 1})}
+	for e in border_edges {
+		if !is_entrance(e.a, e.b) {border_seg(e.a, e.b)}
 	}
 }
 
 draw_entrance :: proc(col: rl.Color, beat: f32) {
 	p := g.entrance
-	mid := portal_mid(p)
-	along := Vec2{f32(abs(p.dir.y)), f32(abs(p.dir.x))} * (TILE / 2)
-	rl.DrawLineEx(mid - along, mid + along, 3, rl.Fade(col, 0.35 + 0.3 * beat))
-	pos := mid + dir_vec(p.dir) * 15
-	in_dir := -dir_vec(p.dir)
-	ang := math.atan2(in_dir.y, in_dir.x) * math.DEG_PER_RAD
+	rl.DrawLineEx(vertex_pos(p.a), vertex_pos(p.b), 3, rl.Fade(col, 0.35 + 0.3 * beat))
+	out := portal_out(p)
+	pos := portal_mid(p) + out * 15
+	ang := math.atan2(-out.y, -out.x) * math.DEG_PER_RAD
 	rl.DrawPoly(pos, 3, 11 + 3 * beat, ang, rl.Fade(col, 0.3))
 	rl.DrawPolyLinesEx(pos, 3, 11 + 3 * beat, ang, 3, col)
 }
 
-// The base, showing the lives it has left, with its four corner posts.
+// The base, showing the lives it has left, with its six corner posts.
 draw_base :: proc(base_col: rl.Color, beat: f32) {
 	col := g.leak_flash > 0 ? rl.WHITE : base_col
-	c := cell_center(g.base)
-	half := f32(TILE / 2 - 6)
-	r := rl.Rectangle{c.x - half, c.y - half, 2 * half, 2 * half}
-	rl.DrawRectangleRec(r, rl.Fade(col, 0.12 + 0.08 * beat + 2 * g.leak_flash))
-	rl.DrawRectangleLinesEx(r, 3, col)
-	rl.DrawPolyLinesEx(c, 4, 20, 45, 2, rl.Fade(col, 0.5))
+	c := vertex_pos(g.base)
+	// Corners at 0, 60, 120... degrees line up with the ring of vertices.
+	rl.DrawPoly(c, 6, TRI - 8, 0, rl.Fade(col, 0.12 + 0.08 * beat + 2 * g.leak_flash))
+	rl.DrawPolyLinesEx(c, 6, TRI - 8, 0, 3, col)
+	rl.DrawPolyLinesEx(c, 6, 22, 0, 2, rl.Fade(col, 0.5))
 	size := i32(22)
 	text_center(fmt.ctprintf("%d", g.lives), i32(c.x), i32(c.y) - size / 2, size, COL_TEXT)
 
@@ -117,25 +105,32 @@ draw_route_chevrons :: proc() {
 	}
 }
 
+// raylib only fills triangles wound counter-clockwise on screen.
+fill_triangle :: proc(a, b, c: Vec2, col: rl.Color) {
+	cross := (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+	if cross < 0 {
+		rl.DrawTriangle(a, b, c, col)
+	} else {
+		rl.DrawTriangle(a, c, b, col)
+	}
+}
+
 draw_board :: proc() {
 	beat := (math.sin(g.time * 4) + 1) * 0.5
-	for x in 0 ..< COLS {
-		for y in 0 ..< ROWS {
-			r := rl.Rectangle{f32(BOARD_X + x * TILE), f32(BOARD_Y + y * TILE), TILE, TILE}
-			if route_on[x][y] {
-				rl.DrawRectangleRec(r, COL_PATH)
-				rl.DrawRectangleLinesEx(r, 1, rl.Fade(COL_PATH_EDGE, 0.25 + 0.2 * beat))
-			} else {
-				rl.DrawRectangleLinesEx(r, 1, COL_GRID)
-			}
+	for c in all_cells {
+		vs := cell_verts(c)
+		a, b, d := vertex_pos(vs[0]), vertex_pos(vs[1]), vertex_pos(vs[2])
+		if is_route(c) {
+			fill_triangle(a, b, d, COL_PATH)
+			rl.DrawTriangleLines(a, b, d, rl.Fade(COL_PATH_EDGE, 0.25 + 0.2 * beat))
+		} else {
+			rl.DrawTriangleLines(a, b, d, COL_GRID)
 		}
 	}
 	draw_border()
-	// Intersections towers can go on.
-	for x in 0 ..= COLS {
-		for y in 0 ..= ROWS {
-			rl.DrawCircleV(vertex_pos({x, y}), 2.5, COL_SOCKET)
-		}
+	// Corners towers can go on.
+	for v in all_verts {
+		rl.DrawCircleV(vertex_pos(v), 2.5, COL_SOCKET)
 	}
 	draw_route_chevrons()
 
