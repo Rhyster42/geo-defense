@@ -1,5 +1,6 @@
 package main
 
+import "core:fmt"
 import "core:math"
 import rl "vendor:raylib"
 
@@ -49,30 +50,47 @@ border_seg :: proc(a, b: [2]int) {
 	rl.DrawLineEx(vertex_pos(a), vertex_pos(b), 3, COL_PATH_EDGE)
 }
 
-// Board edge, with gaps where the entrance and exit are.
+// Board edge, with a gap where the entrance is.
 draw_border :: proc() {
 	for x in 0 ..< COLS {
-		if !is_portal({x, 0}, {0, -1}) {border_seg({x, 0}, {x + 1, 0})}
-		if !is_portal({x, ROWS - 1}, {0, 1}) {border_seg({x, ROWS}, {x + 1, ROWS})}
+		if !is_entrance({x, 0}, {0, -1}) {border_seg({x, 0}, {x + 1, 0})}
+		if !is_entrance({x, ROWS - 1}, {0, 1}) {border_seg({x, ROWS}, {x + 1, ROWS})}
 	}
 	for y in 0 ..< ROWS {
-		if !is_portal({0, y}, {-1, 0}) {border_seg({0, y}, {0, y + 1})}
-		if !is_portal({COLS - 1, y}, {1, 0}) {border_seg({COLS, y}, {COLS, y + 1})}
+		if !is_entrance({0, y}, {-1, 0}) {border_seg({0, y}, {0, y + 1})}
+		if !is_entrance({COLS - 1, y}, {1, 0}) {border_seg({COLS, y}, {COLS, y + 1})}
 	}
 }
 
-draw_portal :: proc(p: Portal, col: rl.Color, is_entrance: bool, beat: f32) {
+draw_entrance :: proc(col: rl.Color, beat: f32) {
+	p := g.entrance
 	mid := portal_mid(p)
 	along := Vec2{f32(abs(p.dir.y)), f32(abs(p.dir.x))} * (TILE / 2)
 	rl.DrawLineEx(mid - along, mid + along, 3, rl.Fade(col, 0.35 + 0.3 * beat))
 	pos := mid + dir_vec(p.dir) * 15
-	if is_entrance {
-		in_dir := -dir_vec(p.dir)
-		ang := math.atan2(in_dir.y, in_dir.x) * math.DEG_PER_RAD
-		rl.DrawPoly(pos, 3, 11 + 3 * beat, ang, rl.Fade(col, 0.3))
-		rl.DrawPolyLinesEx(pos, 3, 11 + 3 * beat, ang, 3, col)
-	} else {
-		rl.DrawPolyLinesEx(pos, 4, 10 + 3 * beat, 45, 3, col)
+	in_dir := -dir_vec(p.dir)
+	ang := math.atan2(in_dir.y, in_dir.x) * math.DEG_PER_RAD
+	rl.DrawPoly(pos, 3, 11 + 3 * beat, ang, rl.Fade(col, 0.3))
+	rl.DrawPolyLinesEx(pos, 3, 11 + 3 * beat, ang, 3, col)
+}
+
+// The base, showing the lives it has left, with its four corner posts.
+draw_base :: proc(base_col: rl.Color, beat: f32) {
+	col := g.leak_flash > 0 ? rl.WHITE : base_col
+	c := cell_center(g.base)
+	half := f32(TILE / 2 - 6)
+	r := rl.Rectangle{c.x - half, c.y - half, 2 * half, 2 * half}
+	rl.DrawRectangleRec(r, rl.Fade(col, 0.12 + 0.08 * beat + 2 * g.leak_flash))
+	rl.DrawRectangleLinesEx(r, 3, col)
+	rl.DrawPolyLinesEx(c, 4, 20, 45, 2, rl.Fade(col, 0.5))
+	size := i32(22)
+	text_center(fmt.ctprintf("%d", g.lives), i32(c.x), i32(c.y) - size / 2, size, COL_TEXT)
+
+	// Corner posts: walls can start or end here without a tower.
+	for v in base_corners() {
+		pos := vertex_pos(v)
+		rl.DrawCircleV(pos, 10, rl.Fade(col, 0.15))
+		rl.DrawPoly(pos, 4, 6, 45, col)
 	}
 }
 
@@ -82,7 +100,6 @@ draw_route_chevrons :: proc() {
 	pts := make([dynamic]Vec2, context.temp_allocator)
 	append(&pts, portal_mid(g.entrance))
 	for c in route {append(&pts, cell_center(c))}
-	append(&pts, portal_mid(g.exit))
 
 	s := math.mod(g.time * 60, 64)
 	acc := f32(0)
@@ -124,8 +141,8 @@ draw_board :: proc() {
 
 	// With no route the markers blink red/white until the player opens a path.
 	blink := !route_ok && math.mod(g.time, 0.6) < 0.3
-	draw_portal(g.entrance, blink ? COL_RED : COL_SPAWN, true, beat)
-	draw_portal(g.exit, blink ? rl.WHITE : COL_RED, false, beat)
+	draw_entrance(blink ? COL_RED : COL_SPAWN, beat)
+	draw_base(blink ? rl.WHITE : COL_RED, beat)
 }
 
 draw_enemy :: proc(e: Enemy) {

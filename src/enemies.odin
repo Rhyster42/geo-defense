@@ -14,8 +14,7 @@ Enemy :: struct {
 	pos:     Vec2,
 	cell:    [2]int, // cell whose centre the enemy is walking to
 	dir:     [2]int, // direction of the last step, to keep walking straight
-	leaving: bool,   // past the exit cell, walking off the board
-	escaped: bool,
+	hit_base: bool,  // reached the base; removed and charged next cleanup
 	hp:      f32,
 	max_hp:  f32,
 	speed:   f32,
@@ -52,8 +51,7 @@ find_enemy :: proc(id: int) -> ^Enemy {
 
 // Higher means closer to leaking. Towers target the highest.
 enemy_progress :: proc(e: Enemy) -> f32 {
-	if e.leaving {return -rl.Vector2Distance(e.pos, portal_outside(g.exit))}
-	steps := flow_dist[e.cell.x][e.cell.y] + 1
+	steps := flow_dist[e.cell.x][e.cell.y]
 	return -(f32(steps) * TILE + rl.Vector2Distance(e.pos, cell_center(e.cell)))
 }
 
@@ -88,8 +86,8 @@ update_enemies :: proc(dt: f32) {
 	for &e in g.enemies {
 		e.rot += dt * 90
 		step := e.speed * e.slow * dt
-		for step > 0 && !e.escaped {
-			target := e.leaving ? portal_outside(g.exit) : cell_center(e.cell)
+		for step > 0 && !e.hit_base {
+			target := cell_center(e.cell)
 			d := target - e.pos
 			l := rl.Vector2Length(d)
 			if step < l {
@@ -98,10 +96,8 @@ update_enemies :: proc(dt: f32) {
 			}
 			e.pos = target
 			step -= l
-			if e.leaving {
-				e.escaped = true
-			} else if e.cell == g.exit.cell {
-				e.leaving = true
+			if e.cell == g.base {
+				e.hit_base = true
 			} else {
 				nd, ok := next_step(e.cell, e.dir)
 				if !ok {break}
@@ -119,9 +115,10 @@ cleanup_enemies :: proc() {
 			g.money += e.reward
 			burst(e.pos, enemy_color(e.kind), 10, 200)
 			unordered_remove(&g.enemies, i)
-		} else if e.escaped {
+		} else if e.hit_base {
 			g.lives -= e.kind == .Hexagon ? 2 : 1
 			g.leak_flash = 0.4
+			burst(cell_center(g.base), COL_RED, 14, 220)
 			unordered_remove(&g.enemies, i)
 		}
 	}

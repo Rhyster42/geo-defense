@@ -8,8 +8,14 @@ import rl "vendor:raylib"
 // Vertices are the 17x11 grid intersections towers sit on.
 // Walls run along grid lines between two vertices and block movement
 // between the cells on either side of them.
+//
+// Enemies come in through the entrance, a gap in the border, and walk to the
+// base, a cell on the board. Reaching it costs lives.
 
-// A gap in the board border where enemies enter or leave.
+// Fewest steps between the entrance cell and the base, so the route is never trivial.
+BASE_MIN_DIST :: 8
+
+// A gap in the board border where enemies enter.
 // `dir` points out of the board.
 Portal :: struct {
 	cell: [2]int,
@@ -23,10 +29,10 @@ DIRS :: [4][2]int{{1, 0}, {0, 1}, {-1, 0}, {0, -1}}
 wall_v: [COLS + 1][ROWS]bool
 wall_h: [COLS][ROWS + 1]bool
 
-// Steps from each cell to the exit cell, -1 when the exit can't be reached.
+// Steps from each cell to the base, -1 when the base can't be reached.
 flow_dist: [COLS][ROWS]int
 
-// Cells enemies walk from entrance to exit, in order.
+// Cells enemies walk from the entrance to the base, in order.
 route: [dynamic][2]int
 route_on: [COLS][ROWS]bool
 route_ok: bool
@@ -63,13 +69,24 @@ portal_mid :: proc(p: Portal) -> Vec2 {
 	return cell_center(p.cell) + Vec2{f32(p.dir.x), f32(p.dir.y)} * (TILE / 2)
 }
 
-// Point just outside the board where enemies appear / disappear.
+// Point just outside the board where enemies appear.
 portal_outside :: proc(p: Portal) -> Vec2 {
 	return cell_center(p.cell) + Vec2{f32(p.dir.x), f32(p.dir.y)} * TILE
 }
 
-is_portal :: proc(c: [2]int, dir: [2]int) -> bool {
-	return (g.entrance.cell == c && g.entrance.dir == dir) || (g.exit.cell == c && g.exit.dir == dir)
+is_entrance :: proc(c: [2]int, dir: [2]int) -> bool {
+	return g.entrance.cell == c && g.entrance.dir == dir
+}
+
+// The base's four corners. They work as wall posts with or without a tower on them.
+base_corners :: proc() -> [4][2]int {
+	b := g.base
+	return {b, b + {1, 0}, b + {0, 1}, b + {1, 1}}
+}
+
+is_base_corner :: proc(v: [2]int) -> bool {
+	d := v - g.base
+	return (d.x == 0 || d.x == 1) && (d.y == 0 || d.y == 1)
 }
 
 random_portal :: proc() -> Portal {
@@ -81,12 +98,14 @@ random_portal :: proc() -> Portal {
 	return {cell = {rand.int_max(COLS), ROWS - 1}, dir = {0, 1}}
 }
 
-// Entrance and exit are picked once per game, anywhere on the border.
-roll_portals :: proc() {
+// Picked once per game: the entrance anywhere on the border, and the base at
+// least one cell in from the edge, so enemies can reach it from all four sides.
+roll_map :: proc() {
 	g.entrance = random_portal()
 	for {
-		g.exit = random_portal()
-		if g.exit.cell != g.entrance.cell {break}
+		g.base = {1 + rand.int_max(COLS - 2), 1 + rand.int_max(ROWS - 2)}
+		d := g.base - g.entrance.cell
+		if abs(d.x) + abs(d.y) >= BASE_MIN_DIST {break}
 	}
 }
 
@@ -99,7 +118,7 @@ can_step :: proc(c: [2]int, d: [2]int) -> bool {
 	return !wall_h[c.x][c.y]
 }
 
-// Rebuild wall edges, distances to the exit, and the route. Call after any layout change.
+// Rebuild wall edges, distances to the base, and the route. Call after any layout change.
 recompute_flow :: proc() {
 	wall_v = {}
 	wall_h = {}
@@ -116,9 +135,9 @@ recompute_flow :: proc() {
 	}
 	queue: [COLS * ROWS][2]int
 	head, tail := 0, 0
-	e := g.exit.cell
-	flow_dist[e.x][e.y] = 0
-	queue[tail] = e
+	b := g.base
+	flow_dist[b.x][b.y] = 0
+	queue[tail] = b
 	tail += 1
 	for head < tail {
 		c := queue[head]
@@ -136,7 +155,7 @@ recompute_flow :: proc() {
 	build_route()
 }
 
-// Direction to step from c toward the exit. Keeps going in `dir` when that is
+// Direction to step from c toward the base. Keeps going in `dir` when that is
 // just as short, so enemies walk straight lines instead of staircases.
 next_step :: proc(c: [2]int, dir: [2]int) -> ([2]int, bool) {
 	d0 := flow_dist[c.x][c.y]

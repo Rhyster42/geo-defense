@@ -147,9 +147,9 @@ pointer_pressed :: proc(p: Vec2) {
 	if g.placing {return}
 
 	v, vd := vertex_near(p)
-	// Pressing a tower starts a drag: release on the same tower selects it,
-	// release on another tower in line builds a wall.
-	if tower_at(v) >= 0 && vd <= tower_hit() {
+	// Pressing a post (a tower or a base corner) starts a drag: release on
+	// the same tower selects it, release on another post in line builds a wall.
+	if is_post(v) && vd <= tower_hit() {
 		g.dragging = true
 		g.drag_from = v
 		g.wall_sel = nil

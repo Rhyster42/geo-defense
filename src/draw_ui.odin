@@ -172,6 +172,7 @@ draw_panel :: proc() {
 	if compact() || g.selected >= 0 {return}
 	mouse_help := [?]cstring {
 		"Drag tower to tower: wall",
+		"Base corners work as towers",
 		"Click a wall twice: remove it",
 		"SPACE  next wave",
 		"F  speed    R  restart",
@@ -180,6 +181,7 @@ draw_panel :: proc() {
 	touch_help := [?]cstring {
 		"Drag from the shop: build",
 		"Drag tower to tower: wall",
+		"Base corners work as towers",
 		"Tap a wall twice: remove it",
 		"Tap a tower: upgrade / sell",
 	}

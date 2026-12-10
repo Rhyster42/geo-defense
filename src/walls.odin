@@ -2,9 +2,10 @@ package main
 
 import "core:math"
 
-// A wall between two tower intersections in the same row or column.
-// Always stored with a <= b, and never passes over another tower: a wall
-// dragged across towers is split at each one, so selling a tower removes
+// A wall between two posts in the same row or column. A post is a tower or
+// one of the base's corners (which needs no tower).
+// Always stored with a <= b, and never passes over another post: a wall
+// dragged across posts is split at each one, so selling a tower removes
 // exactly the walls attached to it.
 Wall :: struct {
 	a, b: [2]int,
@@ -17,7 +18,7 @@ wall_index :: proc(a, b: [2]int) -> int {
 	return -1
 }
 
-// Walls along the board edge would only cover the entrance/exit, so they aren't allowed.
+// Walls along the board edge would only cover the entrance, so they aren't allowed.
 on_same_border :: proc(a, b: [2]int) -> bool {
 	if a.x == b.x {return a.x == 0 || a.x == COLS}
 	return a.y == 0 || a.y == ROWS
@@ -27,10 +28,15 @@ can_make_wall :: proc(a, b: [2]int) -> bool {
 	if g.wave_active || a == b {return false}
 	if a.x != b.x && a.y != b.y {return false}
 	if on_same_border(a, b) {return false}
-	return tower_at(a) >= 0 && tower_at(b) >= 0
+	return is_post(a) && is_post(b)
 }
 
-// Adds walls from tower a to tower b, split at any towers in between.
+// Can a wall end here?
+is_post :: proc(v: [2]int) -> bool {
+	return tower_at(v) >= 0 || is_base_corner(v)
+}
+
+// Adds walls from post a to post b, split at any posts in between.
 make_walls :: proc(a, b: [2]int) -> bool {
 	if !can_make_wall(a, b) {return false}
 	lo, hi := a, b
@@ -41,7 +47,7 @@ make_walls :: proc(a, b: [2]int) -> bool {
 	v := lo
 	for v != hi {
 		v += step
-		if tower_at(v) < 0 {continue}
+		if !is_post(v) {continue}
 		if wall_index(prev, v) < 0 {
 			append(&g.walls, Wall{prev, v})
 			added = true
@@ -70,8 +76,10 @@ split_walls_at :: proc(v: [2]int) {
 	}
 }
 
-// A tower on v was sold: drop every wall attached to it.
+// A tower on v was sold: drop every wall attached to it, unless v is a base
+// corner, which still holds them up.
 remove_walls_at :: proc(v: [2]int) {
+	if is_base_corner(v) {return}
 	for i := len(g.walls) - 1; i >= 0; i -= 1 {
 		w := g.walls[i]
 		if w.a == v || w.b == v {unordered_remove(&g.walls, i)}
@@ -111,11 +119,11 @@ wall_at_point :: proc(m: Vec2) -> int {
 	return best
 }
 
-// Wall under the given point, ignoring points close to a tower (those pick the tower).
+// Wall under the given point, ignoring points close to a post (those pick the post).
 wall_under :: proc(p: Vec2) -> int {
 	if !on_board(p) {return -1}
 	v, vd := vertex_near(p)
-	if tower_at(v) >= 0 && vd <= tower_hit() {return -1}
+	if is_post(v) && vd <= tower_hit() {return -1}
 	return wall_at_point(p)
 }
 

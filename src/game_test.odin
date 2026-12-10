@@ -17,15 +17,17 @@ import "core:time"
 import rl "vendor:raylib"
 
 WEST_ROW5 :: Portal{cell = {0, 5}, dir = {-1, 0}}
-EAST_ROW5 :: Portal{cell = {COLS - 1, 5}, dir = {1, 0}}
+// One cell in from the east edge, level with the entrance. Its corners are
+// (14,5), (15,5), (14,6) and (15,6).
+EAST_BASE :: [2]int{COLS - 2, 5}
 
-// Fresh game with fixed portals, a fixed seed and plenty of money,
+// Fresh game with a fixed entrance and base, a fixed seed and plenty of money,
 // so results don't depend on random rolls.
-setup :: proc(entrance := WEST_ROW5, exit := EAST_ROW5, money := 100_000) {
+setup :: proc(entrance := WEST_ROW5, base := EAST_BASE, money := 100_000) {
 	rand.reset(u64(1))
 	reset_game()
 	g.entrance = entrance
-	g.exit = exit
+	g.base = base
 	g.money = money
 	recompute_flow()
 }
@@ -84,14 +86,14 @@ play_wave :: proc(t: ^testing.T, max_seconds: f32 = 600) -> bool {
 	return false
 }
 
-// The route is an unbroken walk from entrance to exit that never crosses a wall
-// and is as short as the distance field says.
+// The route is an unbroken walk from the entrance to the base that never crosses
+// a wall and is as short as the distance field says.
 expect_valid_route :: proc(t: ^testing.T, loc := #caller_location) {
-	if !testing.expect(t, route_ok, "expected a route from entrance to exit", loc = loc) {return}
+	if !testing.expect(t, route_ok, "expected a route from entrance to base", loc = loc) {return}
 	s := g.entrance.cell
 	testing.expect_value(t, len(route), flow_dist[s.x][s.y] + 1, loc = loc)
 	testing.expect_value(t, route[0], g.entrance.cell, loc = loc)
-	testing.expect_value(t, route[len(route) - 1], g.exit.cell, loc = loc)
+	testing.expect_value(t, route[len(route) - 1], g.base, loc = loc)
 	for i in 1 ..< len(route) {
 		a, b := route[i - 1], route[i]
 		d := b - a
@@ -103,11 +105,14 @@ expect_valid_route :: proc(t: ^testing.T, loc := #caller_location) {
 // Invariants that must hold for any layout of towers and walls.
 expect_layout_consistent :: proc(t: ^testing.T, loc := #caller_location) {
 	for w in g.walls {
-		testing.expectf(t, tower_at(w.a) >= 0 && tower_at(w.b) >= 0, "wall %v has no tower at an end", w, loc = loc)
+		testing.expectf(t, is_post(w.a) && is_post(w.b), "wall %v has no post at an end", w, loc = loc)
 		testing.expectf(t, w.a.x < w.b.x || w.a.y < w.b.y, "wall %v isn't stored low-to-high", w, loc = loc)
 		testing.expectf(t, w.a.x == w.b.x || w.a.y == w.b.y, "wall %v isn't straight", w, loc = loc)
 		for tw in g.towers {
 			testing.expectf(t, !wall_passes_through(w, tw.vert), "wall %v runs over tower at %v", w, tw.vert, loc = loc)
+		}
+		for v in base_corners() {
+			testing.expectf(t, !wall_passes_through(w, v), "wall %v runs over base corner %v", w, v, loc = loc)
 		}
 	}
 
@@ -118,14 +123,14 @@ expect_layout_consistent :: proc(t: ^testing.T, loc := #caller_location) {
 		testing.expect_value(t, flow_dist[s.x][s.y], -1, loc = loc)
 	}
 
-	// Every reachable cell has a neighbour one step closer to the exit.
-	e := g.exit.cell
-	testing.expect_value(t, flow_dist[e.x][e.y], 0, loc = loc)
+	// Every reachable cell has a neighbour one step closer to the base.
+	b := g.base
+	testing.expect_value(t, flow_dist[b.x][b.y], 0, loc = loc)
 	for x in 0 ..< COLS {
 		for y in 0 ..< ROWS {
 			if flow_dist[x][y] <= 0 {continue}
 			_, ok := next_step({x, y}, {1, 0})
-			testing.expectf(t, ok, "cell %v is reachable but has no step toward the exit", [2]int{x, y}, loc = loc)
+			testing.expectf(t, ok, "cell %v is reachable but has no step toward the base", [2]int{x, y}, loc = loc)
 		}
 	}
 }
@@ -138,7 +143,7 @@ open_board_route_is_straight :: proc(t: ^testing.T) {
 	defer teardown()
 
 	expect_valid_route(t)
-	testing.expect_value(t, len(route), COLS)
+	testing.expect_value(t, len(route), COLS - 1)
 	for c in route {testing.expect_value(t, c.y, 5)}
 	for x in 0 ..< COLS {
 		for y in 0 ..< ROWS {
@@ -215,24 +220,29 @@ route_detours_through_gap :: proc(t: ^testing.T) {
 	testing.expect(t, make_walls({8, 0}, {8, ROWS - 1}))
 
 	expect_valid_route(t)
-	// 7 + 4 steps to (7,9), 1 across the gap, 7 + 4 to the exit.
-	testing.expect_value(t, flow_dist[0][5], 23)
+	// 7 + 4 steps to (7,9), 1 across the gap, 6 + 4 to the base.
+	testing.expect_value(t, flow_dist[0][5], 22)
 	testing.expect(t, slice.contains(route[:], [2]int{7, 9}))
 	testing.expect(t, slice.contains(route[:], [2]int{8, 9}))
 }
 
 @(test)
-portals_are_on_border_and_distinct :: proc(t: ^testing.T) {
+entrance_on_border_and_base_inside :: proc(t: ^testing.T) {
 	setup()
 	defer teardown()
 
 	for _ in 0 ..< 1000 {
-		roll_portals()
-		testing.expect(t, g.entrance.cell != g.exit.cell, "entrance and exit share a cell")
-		for p in ([]Portal{g.entrance, g.exit}) {
-			ok := in_grid(p.cell) && !in_grid(p.cell + p.dir) && abs(p.dir.x) + abs(p.dir.y) == 1
-			testing.expectf(t, ok, "portal %v isn't on the border facing out", p)
-		}
+		roll_map()
+		p := g.entrance
+		ok := in_grid(p.cell) && !in_grid(p.cell + p.dir) && abs(p.dir.x) + abs(p.dir.y) == 1
+		testing.expectf(t, ok, "entrance %v isn't on the border facing out", p)
+
+		b := g.base
+		inside := b.x >= 1 && b.x <= COLS - 2 && b.y >= 1 && b.y <= ROWS - 2
+		testing.expectf(t, inside, "base %v isn't at least one cell in from the edge", b)
+		d := b - p.cell
+		testing.expectf(t, abs(d.x) + abs(d.y) >= BASE_MIN_DIST, "base %v is too close to entrance %v", b, p.cell)
+
 		recompute_flow()
 		expect_valid_route(t)
 	}
@@ -255,11 +265,11 @@ enemies_walk_the_route :: proc(t: ^testing.T) {
 	for _ in 0 ..< 60 * 60 {
 		update_enemies(1.0 / 60)
 		e := g.enemies[0]
-		if e.escaped {break}
+		if e.hit_base {break}
 		if e.cell != walked[len(walked) - 1] {append(&walked, e.cell)}
 	}
 
-	testing.expect(t, g.enemies[0].escaped, "enemy should reach the exit")
+	testing.expect(t, g.enemies[0].hit_base, "enemy should reach the base")
 	testing.expect(t, slice.equal(walked[:], route[:]), "enemy should walk exactly the drawn route")
 	cleanup_enemies()
 	testing.expect_value(t, g.lives, 19)
@@ -275,16 +285,21 @@ random_layouts_stay_consistent :: proc(t: ^testing.T) {
 		clear(&g.towers)
 		clear(&g.walls)
 		g.money = 100_000
-		roll_portals()
+		roll_map()
 		recompute_flow()
 
 		for _ in 0 ..< 20 {
 			build({rand.int_max(COLS + 1), rand.int_max(ROWS + 1)})
 		}
-		// Walls between a random tower and a new or existing tower in line with it.
+		// Walls between a random post and a new or existing post in line with it.
+		corners := base_corners()
+		random_post :: proc(corners: [4][2]int) -> [2]int {
+			if rand.int_max(4) == 0 {return corners[rand.int_max(4)]}
+			return g.towers[rand.int_max(len(g.towers))].vert
+		}
 		for _ in 0 ..< 30 {
-			a := g.towers[rand.int_max(len(g.towers))].vert
-			b := g.towers[rand.int_max(len(g.towers))].vert
+			a := random_post(corners)
+			b := random_post(corners)
 			if rand.int_max(2) == 0 {b.x = a.x} else {b.y = a.y}
 			build(b)
 			make_walls(a, b)
@@ -396,6 +411,104 @@ selling_removes_only_attached_walls :: proc(t: ^testing.T) {
 	expect_layout_consistent(t)
 }
 
+// --- Base --------------------------------------------------------------------
+
+@(test)
+base_corners_are_wall_posts :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	// Between two corners, with no towers at all: closes that side of the base.
+	testing.expect(t, make_walls({14, 5}, {15, 5}))
+	testing.expect(t, !can_step({14, 4}, {0, 1}), "the top of the base is shut")
+
+	// From a tower to a corner.
+	testing.expect(t, build({14, 1}))
+	testing.expect(t, make_walls({14, 1}, {14, 5}))
+	testing.expect(t, !make_walls({14, 1}, {13, 5}), "no post at (13,5)")
+
+	// A wall dragged from a tower through a corner is split there.
+	testing.expect(t, build({14, 9}))
+	testing.expect(t, make_walls({14, 1}, {14, 9}))
+	testing.expect(t, wall_index({14, 5}, {14, 6}) >= 0)
+	testing.expect(t, wall_index({14, 6}, {14, 9}) >= 0)
+	testing.expect(t, wall_index({14, 1}, {14, 9}) < 0)
+	expect_layout_consistent(t)
+}
+
+@(test)
+walling_in_the_base_blocks_the_route :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	testing.expect(t, make_walls({14, 5}, {15, 5}))
+	testing.expect(t, make_walls({14, 6}, {15, 6}))
+	testing.expect(t, make_walls({15, 5}, {15, 6}))
+	// Three sides shut: enemies go round to the open west side.
+	expect_valid_route(t)
+	testing.expect_value(t, route[len(route) - 2], [2]int{13, 5})
+
+	testing.expect(t, make_walls({14, 5}, {14, 6}))
+	testing.expect(t, !route_ok)
+	testing.expect(t, !can_start_wave())
+}
+
+@(test)
+towers_on_base_corners_keep_their_walls :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	testing.expect(t, build({15, 6}))
+	testing.expect(t, build({15, 9}))
+	testing.expect(t, make_walls({15, 6}, {15, 9}))
+	testing.expect(t, make_walls({14, 6}, {15, 6}))
+	testing.expect_value(t, len(g.walls), 2)
+
+	// The corner still holds the walls up once its tower is gone.
+	g.selected = tower_at({15, 6})
+	sell_selected()
+	testing.expect_value(t, tower_at({15, 6}), -1)
+	testing.expect_value(t, len(g.walls), 2)
+	testing.expect(t, wall_v[15][6] && wall_h[14][6], "the walls still block")
+
+	// Selling the tower at the other end does take its wall.
+	g.selected = tower_at({15, 9})
+	sell_selected()
+	testing.expect_value(t, len(g.walls), 1)
+	testing.expect(t, wall_index({14, 6}, {15, 6}) >= 0)
+	expect_layout_consistent(t)
+}
+
+@(test)
+drag_from_an_empty_base_corner_builds_a_wall :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	testing.expect(t, build({14, 2}))
+	drag(vertex_pos({14, 5}), vertex_pos({14, 2}))
+	testing.expect(t, wall_index({14, 2}, {14, 5}) >= 0)
+
+	// Tapping an empty corner selects nothing.
+	tap(vertex_pos({15, 5}))
+	testing.expect_value(t, g.selected, -1)
+	testing.expect(t, g.wall_sel == nil)
+}
+
+@(test)
+enemy_reaching_the_base_costs_a_life :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	spawn_enemy(.Square)
+	for _ in 0 ..< 60 * 60 {
+		update(1.0 / 60)
+		if len(g.enemies) == 0 {break}
+	}
+	testing.expect_value(t, len(g.enemies), 0)
+	testing.expect_value(t, g.lives, 19)
+	testing.expect(t, g.leak_flash > 0, "the base flashes when hit")
+}
+
 // --- Economy and rules -----------------------------------------------------
 
 @(test)
@@ -452,7 +565,7 @@ leaks_cost_lives_and_end_the_game :: proc(t: ^testing.T) {
 
 	spawn_enemy(.Square)
 	spawn_enemy(.Hexagon)
-	for &e in g.enemies {e.escaped = true}
+	for &e in g.enemies {e.hit_base = true}
 	cleanup_enemies()
 	testing.expect_value(t, g.lives, 20 - 1 - 2)
 	testing.expect_value(t, len(g.enemies), 0)
@@ -466,7 +579,7 @@ leaks_cost_lives_and_end_the_game :: proc(t: ^testing.T) {
 
 	g.lives = 1
 	spawn_enemy(.Square)
-	g.enemies[0].escaped = true
+	g.enemies[0].hit_base = true
 	update(0)
 	testing.expect_value(t, g.state, Game_State.Game_Over)
 	testing.expect_value(t, g.lives, 0)

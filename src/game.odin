@@ -20,14 +20,14 @@ Game :: struct {
 	next_id:           int,
 	speed:             f32,
 	time:              f32,
-	leak_flash:        f32,
+	leak_flash:        f32, // the base was just hit
 	enemies:           [dynamic]Enemy,
 	towers:            [dynamic]Tower,
 	projectiles:       [dynamic]Projectile,
 	particles:         [dynamic]Particle,
 	walls:             [dynamic]Wall,
 	entrance:          Portal,
-	exit:              Portal,
+	base:              [2]int, // cell enemies are trying to reach
 	selected:          int,
 	placing:           bool,
 	place_kind:        Tower_Kind,
@@ -70,11 +70,11 @@ reset_game :: proc() {
 	g.wall_sel = nil
 	g.press = .None
 	g.leak_flash = 0
-	roll_portals()
+	roll_map()
 	recompute_flow()
 }
 
-// Waves only start when the entrance can reach the exit.
+// Waves only start when enemies have a route from the entrance to the base.
 can_start_wave :: proc() -> bool {
 	return !g.wave_active && route_ok && g.state == .Playing
 }
