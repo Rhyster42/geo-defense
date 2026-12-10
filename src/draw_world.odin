@@ -18,7 +18,6 @@ WALL_H :: 11
 TOWER_DECK :: 9 // top of a tower's platform
 TOWER_TOP :: 20 // top of its turret
 POST_H :: 14 // the base's corner posts
-GATE_H :: 26 // the posts either side of the entrance
 ENEMY_HOVER :: 8
 SHOT_H :: 15
 CANNON_ARC :: 40 // how much higher a cannon shell flies halfway along
@@ -100,17 +99,12 @@ border_in_front :: proc(e: Portal) -> bool {
 }
 
 // One side of the outer wall: the far side (front = false) or the near side.
-// It has a gap for the entrance, with a post either side.
-draw_outer_wall :: proc(front: bool, gate_col: rl.Color, beat: f32) {
+// Where enemies come in, it's been broken open (see draw_breach).
+draw_outer_wall :: proc(front: bool, crack_col: rl.Color, beat: f32) {
 	for e in border_edges {
 		if border_in_front(e) != front {continue}
 		if is_entrance(e.a, e.b) {
-			for v in ([2][2]int{e.a, e.b}) {
-				if tower_at(v) >= 0 {continue}
-				pos := vertex_pos(v)
-				fill_floor_circle(pos, 12, rl.Fade(gate_col, 0.12 + 0.1 * beat))
-				draw_prism(pos, 4, 7, 45, 0, GATE_H, gate_col)
-			}
+			draw_breach(e, crack_col, beat)
 			continue
 		}
 		a, b := inset(vertex_pos(e.a), vertex_pos(e.b), post_inset(e.a), post_inset(e.b))
@@ -118,12 +112,73 @@ draw_outer_wall :: proc(front: bool, gate_col: rl.Color, beat: f32) {
 	}
 }
 
-// The entrance's marks on the floor: its line, and an arrow pointing in.
+// What's left of the outer wall either side of the entrance: a jagged stub
+// from each corner, glowing cracks in it. Nothing like a post, so it doesn't
+// look like something to build on. A tower on that corner hides its stub.
+draw_breach :: proc(e: Portal, crack_col: rl.Color, beat: f32) {
+	// Heights along each stub, from the corner (full wall height) to where
+	// it breaks off, at these fractions of the way across the gap.
+	@(static) left := [?][2]f32{{0, 1}, {0.08, 1}, {0.13, 0.7}, {0.19, 0.85}, {0.25, 0.4}, {0.31, 0}}
+	@(static) right := [?][2]f32{{0, 1}, {0.06, 0.8}, {0.11, 0.95}, {0.18, 0.5}, {0.22, 0.6}, {0.27, 0}}
+	// Cracks running down each stub, as (fraction across, height) points.
+	@(static) left_crack := [?][2]f32{{0.06, 1}, {0.1, 0.6}, {0.07, 0.35}, {0.12, 0}}
+	@(static) right_crack := [?][2]f32{{0.04, 0.85}, {0.08, 0.5}, {0.05, 0}}
+
+	a, b := vertex_pos(e.a), vertex_pos(e.b)
+	glow := rl.Fade(crack_col, 0.55 + 0.45 * beat)
+	if tower_at(e.a) < 0 {
+		draw_broken_wall(a, b, left[:], left_crack[:], glow)
+	}
+	if tower_at(e.b) < 0 {
+		draw_broken_wall(b, a, right[:], right_crack[:], glow)
+	}
+}
+
+// A stub of outer wall standing at `from`, reaching towards `to`, its top
+// following `profile` (see draw_breach).
+draw_broken_wall :: proc(from, to: Vec2, profile, crack: [][2]f32, crack_col: rl.Color) {
+	at :: proc(from, to: Vec2, p: [2]f32) -> Vec2 {
+		return tilt(linalg.lerp(from, to, p[0]), p[1] * OUTER_WALL_H)
+	}
+	col := COL_PATH_EDGE
+	for i in 0 ..< len(profile) - 1 {
+		p, q := profile[i], profile[i + 1]
+		fill_quad(at(from, to, {p[0], 0}), at(from, to, {q[0], 0}), at(from, to, q), at(from, to, p), rl.Fade(col, 0.16))
+		line(at(from, to, p), at(from, to, q), 3, col)
+	}
+	rl.DrawLineEx(at(from, to, {0, 0}), at(from, to, {profile[len(profile) - 1][0], 0}), 1.5, rl.Fade(col, 0.5))
+	for i in 0 ..< len(crack) - 1 {
+		rl.DrawLineEx(at(from, to, crack[i]), at(from, to, crack[i + 1]), 1.5, crack_col)
+	}
+}
+
+// The entrance's marks on the floor: light spilling in through the breach,
+// broken bits of wall lying around it, and an arrow pointing in.
 draw_entrance :: proc(col: rl.Color, beat: f32) {
 	p := g.entrance
-	rl.DrawLineEx(tilt(vertex_pos(p.a)), tilt(vertex_pos(p.b)), 3, rl.Fade(col, 0.35 + 0.3 * beat))
+	mid := portal_mid(p)
 	out := portal_out(p)
-	pos := portal_mid(p) + out * 15
+	along := rl.Vector2Normalize(vertex_pos(p.b) - vertex_pos(p.a))
+	fill_floor_circle(mid, 26, rl.Fade(col, 0.08 + 0.06 * beat))
+	fill_floor_circle(mid, 14, rl.Fade(col, 0.10 + 0.08 * beat))
+
+	// Rubble, as flat shards: (distance along the wall, distance out of the
+	// board, size, corners, turn).
+	@(static) rubble := [?][5]f32 {
+		{-13, 5, 5, 3, 20},
+		{10, -7, 4, 4, 60},
+		{17, 9, 4.5, 3, 10},
+		{-5, -13, 3.5, 3, 45},
+		{22, -2, 3.5, 4, 30},
+		{-21, -5, 4, 3, 70},
+		{3, 15, 3, 4, 15},
+	}
+	for r in rubble {
+		pos := mid + along * r[0] + out * r[1]
+		draw_flat_poly(pos, int(r[3]), r[2], r[4], rl.Fade(COL_PATH_EDGE, 0.45), COL_PATH_EDGE, 1.5, 2)
+	}
+
+	pos := mid + out * 22
 	ang := math.atan2(-out.y, -out.x) * math.DEG_PER_RAD
 	draw_flat_poly(pos, 3, 11 + 3 * beat, ang, rl.Fade(col, 0.3), col, 3)
 }
@@ -222,7 +277,7 @@ fill_triangle :: proc(a, b, c: Vec2, col: rl.Color) {
 }
 
 // Everything lying flat on the board.
-draw_floor :: proc(beat: f32, base_col: rl.Color, gate_col: rl.Color) {
+draw_floor :: proc(beat: f32, base_col: rl.Color, entrance_col: rl.Color) {
 	for c in all_cells {
 		vs := cell_verts(c)
 		a, b, d := tilt(vertex_pos(vs[0])), tilt(vertex_pos(vs[1])), tilt(vertex_pos(vs[2]))
@@ -238,7 +293,7 @@ draw_floor :: proc(beat: f32, base_col: rl.Color, gate_col: rl.Color) {
 		rl.DrawCircleV(tilt(vertex_pos(v)), 2.5, COL_SOCKET)
 	}
 	draw_route_chevrons()
-	draw_entrance(gate_col, beat)
+	draw_entrance(entrance_col, beat)
 	draw_base_pad(base_col, beat)
 }
 
@@ -302,12 +357,12 @@ draw_world :: proc() {
 	beat := (math.sin(g.time * 4) + 1) * 0.5
 	// With no route the markers blink red/white until the player opens a path.
 	blink := !route_ok && math.mod(g.time, 0.6) < 0.3
-	gate_col := blink ? COL_RED : COL_SPAWN
+	entrance_col := blink ? COL_RED : COL_SPAWN
 	base_col := blink ? rl.WHITE : COL_RED
 	if g.leak_flash > 0 {base_col = rl.WHITE}
 
-	draw_floor(beat, base_col, gate_col)
-	draw_outer_wall(false, gate_col, beat)
+	draw_floor(beat, base_col, entrance_col)
+	draw_outer_wall(false, entrance_col, beat)
 
 	p := board_pointer_pos()
 	// A finger only points at something while it's touching.
@@ -384,7 +439,7 @@ draw_world :: proc() {
 		}
 	}
 
-	draw_outer_wall(true, gate_col, beat)
+	draw_outer_wall(true, entrance_col, beat)
 
 	for pt in g.particles {
 		a := pt.life / pt.max_life
