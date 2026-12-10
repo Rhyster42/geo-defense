@@ -128,6 +128,23 @@
 			window.open(url.replace("GAME_DEVICE", encodeURIComponent(device)), "_blank", "noopener");
 		}
 
+		// Keep the phone's screen from dimming and locking while the game is
+		// open. The browser drops the lock whenever the page is hidden (tab
+		// switch, app switch, lock button), so ask again when it comes back.
+		// Some browsers (Safari) only grant it from inside a tap, and any
+		// browser may refuse (say, in battery saver), so taps retry too.
+		let wakeLock = null; // the held lock, or the request still in flight
+		function keepScreenOn() {
+			if (!navigator.wakeLock || wakeLock || document.visibilityState !== "visible") return;
+			wakeLock = navigator.wakeLock.request("screen").then((lock) => {
+				lock.addEventListener("release", () => { wakeLock = null; });
+				return lock;
+			}, () => { wakeLock = null; });
+		}
+		keepScreenOn();
+		addEventListener("pointerdown", keepScreenOn, true);
+		document.addEventListener("visibilitychange", keepScreenOn);
+
 		// Right-click cancels placement in the game, so don't open the browser menu.
 		Module.canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 		// iOS Safari pinch-zooms the page despite user-scalable=no.
