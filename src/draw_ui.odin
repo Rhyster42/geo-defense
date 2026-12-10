@@ -162,7 +162,11 @@ draw_shop_menu :: proc() {
 		col := tower_color(k)
 		afford := g.money >= tower_cost(k)
 		draw_button(r, col, afford, hot(r))
-		draw_tower_shape(k, {r.x + 36, r.y + 37}, g.time * 40, afford ? 1 : 0.35, 0)
+		// Tower shapes take a spot on the board and draw it tilted, so
+		// untilt the icon's middle to get it drawn there. It stands half
+		// its height lower, so the whole tower is centred.
+		icon := untilt(Vec2{r.x + 36, r.y + 37} + {0, TOWER_TOP / 2})
+		draw_tower_shape(k, icon, g.time * 40, afford ? 1 : 0.35, 0)
 		tc := afford ? COL_TEXT : COL_DIM
 		x := i32(r.x) + 76
 		name := view.touch ? fmt.ctprintf("%s", tower_name(k)) : fmt.ctprintf("[%d] %s", int(k) + 1, tower_name(k))
