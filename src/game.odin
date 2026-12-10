@@ -28,6 +28,7 @@ Game :: struct {
 	walls:             [dynamic]Wall,
 	entrance:          Portal,
 	base:              [2]int, // cell enemies are trying to reach
+	base_door:         int, // the base's one open side (see base_side)
 	selected:          int,
 	placing:           bool,
 	place_kind:        Tower_Kind,

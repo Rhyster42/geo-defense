@@ -21,7 +21,8 @@ import rl "vendor:raylib"
 // between the cells on either side of them.
 //
 // Enemies come in through the entrance, a gap in the border, and walk to the
-// base: the six triangles around one vertex. Reaching it costs lives.
+// base: the six triangles around one vertex. It's walled in except for one
+// side facing the bottom of the board, its door. Reaching it costs lives.
 
 Cell :: [3]int
 
@@ -249,6 +250,28 @@ is_base_corner :: proc(v: [2]int) -> bool {
 	return hex_dist(v - g.base) == 1
 }
 
+// The base's sides run between neighbouring corners: side i from corner i
+// to corner i + 1. Sides 0, 1 and 2 face the bottom of the board, and one of
+// those is the door; the rest are walled.
+BASE_DOOR_SIDES :: 3
+
+base_side :: proc(i: int) -> (a, b: [2]int) {
+	corners := base_corners()
+	return corners[i % 6], corners[(i + 1) % 6]
+}
+
+// Is the edge from a to b one of the base's sides?
+is_base_side :: proc(a, b: [2]int) -> bool {
+	return is_base_corner(a) && is_base_corner(b) && hex_dist(b - a) == 1
+}
+
+// The triangle inside the door.
+base_door_cell :: proc() -> Cell {
+	a, b := base_side(g.base_door)
+	cs := edge_cells(a, b)
+	return is_base_cell(cs[0]) ? cs[0] : cs[1]
+}
+
 is_base_cell :: proc(c: Cell) -> bool {
 	for v in cell_verts(c) {
 		if v == g.base {return true}
@@ -256,10 +279,12 @@ is_base_cell :: proc(c: Cell) -> bool {
 	return false
 }
 
-// Picked once per game: the entrance anywhere on the border, and the base
-// with a ring of open board around it, so enemies can reach it from all sides.
+// Picked once per game: the entrance anywhere on the border, the base with a
+// ring of open board around it, so enemies can get round to its door, and
+// which of its bottom sides the door is.
 roll_map :: proc() {
 	g.entrance = border_edges[rand.int_max(BORDER_COUNT)]
+	g.base_door = rand.int_max(BASE_DOOR_SIDES)
 	for {
 		g.base = all_verts[rand.int_max(VERT_COUNT)]
 		if border_dist(g.base) < 2 {continue}
@@ -278,6 +303,10 @@ recompute_flow :: proc() {
 	for w in g.walls {
 		step, n, _ := line_steps(w.a, w.b)
 		for k in 0 ..< n {block_edge(w.a + step * k, w.a + step * (k + 1))}
+	}
+	for i in 0 ..< 6 {
+		if i == g.base_door {continue}
+		block_edge(base_side(i))
 	}
 
 	for &plane in flow_dist {

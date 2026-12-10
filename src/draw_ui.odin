@@ -251,9 +251,9 @@ draw_help :: proc() {
 	tap: cstring = view.touch ? "Tap" : "Click"
 	lines := [?]cstring {
 		"Enemies come in through the gap in the border",
-		"and walk to your base. Each one that gets there",
-		"costs a life (hexagons cost 2). Lose all 20 and",
-		"it's game over.",
+		"and head for the open side of your base. Each",
+		"one that gets in costs a life (hexagons cost 2).",
+		"Lose all 20 and it's game over.",
 		"",
 		fmt.ctprintf("SHOP: pick a tower, then %s a corner to build.", view.touch ? "tap" : "click"),
 		"WALLS: drag from one tower to another in a",

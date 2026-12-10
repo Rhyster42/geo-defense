@@ -43,6 +43,9 @@ can_make_wall :: proc(a, b: [2]int) -> bool {
 	for k in 1 ..< n {
 		if a + step * k == g.base {return false}
 	}
+	// The base's sides are walled already, all but its door, which stays
+	// open. Walls passing along one leave it out (see make_walls).
+	if n == 1 && is_base_side(a, b) {return false}
 	return true
 }
 
@@ -63,7 +66,7 @@ make_walls :: proc(a, b: [2]int) -> bool {
 	for v != hi {
 		v += step
 		if !is_post(v) {continue}
-		if wall_index(prev, v) < 0 {
+		if wall_index(prev, v) < 0 && !is_base_side(prev, v) {
 			append(&g.walls, Wall{prev, v})
 			added = true
 			mid := (vertex_pos(prev) + vertex_pos(v)) / 2

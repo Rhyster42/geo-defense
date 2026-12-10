@@ -183,11 +183,24 @@ draw_entrance :: proc(col: rl.Color, beat: f32) {
 	draw_flat_poly(pos, 3, 11 + 3 * beat, ang, rl.Fade(col, 0.3), col, 3)
 }
 
-// The base's pad on the floor: the six triangles enemies are heading for.
+// The base's pad on the floor: the six triangles enemies are heading for,
+// with no edge across its door and the triangle inside the door lit.
 // Corners at 0, 60, 120... degrees line up with the ring of vertices.
 draw_base_pad :: proc(col: rl.Color, beat: f32) {
 	c := vertex_pos(g.base)
-	draw_flat_poly(c, 6, TRI - 8, 0, rl.Fade(col, 0.12 + 0.08 * beat + 2 * g.leak_flash), col, 3)
+	pad := tilt_poly(board_poly(c, 6, TRI - 8, 0), 0)
+	fill_poly(pad, rl.Fade(col, 0.12 + 0.08 * beat + 2 * g.leak_flash))
+	vs := cell_verts(base_door_cell())
+	fill_triangle(tilt(vertex_pos(vs[0])), tilt(vertex_pos(vs[1])), tilt(vertex_pos(vs[2])), rl.Fade(col, 0.12 + 0.12 * beat))
+	for i in 0 ..< 6 {
+		if i == g.base_door {continue}
+		line(pad.pts[i], pad.pts[(i + 1) % 6], 3, col)
+	}
+}
+
+// One of the base's walled sides: a sheet as tall as its corner posts.
+draw_base_wall :: proc(a, b: Vec2, col: rl.Color) {
+	draw_sheet(a, b, 0, POST_H, col, 1, 3)
 }
 
 // The base itself: a skyscraper with lit windows, and the lives it has left
@@ -341,6 +354,7 @@ Thing_Kind :: enum {
 	Enemy,
 	Shot,
 	Wall,
+	Base_Wall,
 	Post,
 	Base,
 }
@@ -408,6 +422,12 @@ draw_world :: proc() {
 		append(&things, Thing{depth = s.pos.y, kind = .Shot, i = i})
 	}
 	append(&things, Thing{depth = vertex_pos(g.base).y, kind = .Base})
+	for i in 0 ..< 6 {
+		if i == g.base_door {continue}
+		va, vb := base_side(i)
+		a, b := inset(vertex_pos(va), vertex_pos(vb), post_inset(va), post_inset(vb))
+		append(&things, Thing{depth = (a.y + b.y) / 2, kind = .Base_Wall, a = a, b = b})
+	}
 	for v in base_corners() {
 		if tower_at(v) >= 0 {continue}
 		pos := vertex_pos(v)
@@ -432,6 +452,8 @@ draw_world :: proc() {
 			draw_projectile(g.projectiles[th.i])
 		case .Wall:
 			draw_wall(th.a, th.b, th.col, 1)
+		case .Base_Wall:
+			draw_base_wall(th.a, th.b, base_col)
 		case .Post:
 			draw_post(th.a, base_col)
 		case .Base:

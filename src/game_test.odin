@@ -25,14 +25,17 @@ TOP_ENTRANCE :: Portal{a = {2, -6}, b = {3, -6}, cell = {2, -6, 0}}
 // Three rows below the middle, near the centre line. Its six corners are
 // (0,3), (-1,4), (-2,4), (-2,3), (-1,2) and (0,2).
 TEST_BASE :: [2]int{-1, 3}
+// Its bottom side, from (-1,4) to (-2,4), is the door.
+TEST_DOOR :: 1
 
 // Fresh game with a fixed entrance and base, a fixed seed and plenty of money,
 // so results don't depend on random rolls.
-setup :: proc(entrance := TOP_ENTRANCE, base := TEST_BASE, money := 100_000) {
+setup :: proc(entrance := TOP_ENTRANCE, base := TEST_BASE, door := TEST_DOOR, money := 100_000) {
 	rand.reset(u64(1))
 	reset_game()
 	g.entrance = entrance
 	g.base = base
+	g.base_door = door
 	g.money = money
 	recompute_flow()
 }
@@ -341,9 +344,15 @@ entrance_on_border_and_base_inside :: proc(t: ^testing.T) {
 		testing.expectf(t, border_dist(g.base) >= 2, "base %v has corners on the border", g.base)
 		d := rl.Vector2Distance(portal_mid(p), vertex_pos(g.base))
 		testing.expectf(t, d >= BASE_MIN_DIST, "base %v is too close to the entrance", g.base)
+		// The door is on one of the base's bottom sides, with board outside it.
+		door := base_door_cell()
+		testing.expect(t, cell_center(door).y > vertex_pos(g.base).y, "door isn't on the bottom")
+		a, b := base_side(g.base_door)
+		testing.expect(t, in_verts(a + b - g.base), "door opens onto the border")
 
 		recompute_flow()
 		expect_valid_route(t)
+		testing.expect_value(t, route[len(route) - 1], door)
 	}
 }
 
@@ -527,21 +536,27 @@ base_corners_are_wall_posts :: proc(t: ^testing.T) {
 	setup()
 	defer teardown()
 
-	// Between two corners, with no towers at all: closes that side of the base.
-	testing.expect(t, make_walls({0, 2}, {0, 3}))
-	testing.expect(t, !crossable(t, {0, 2}, {0, 3}), "that side of the base is shut")
+	// The base's sides are walled already, all but the door, and can't be
+	// walled again.
+	for i in 0 ..< 6 {
+		a, b := base_side(i)
+		testing.expectf(t, crossable(t, a, b) == (i == g.base_door), "side %d of the base", i)
+		testing.expectf(t, !make_walls(a, b), "wall along side %d of the base", i)
+	}
 
 	// From a tower to a corner.
 	testing.expect(t, build({0, -1}))
 	testing.expect(t, make_walls({0, -1}, {0, 2}))
 	testing.expect(t, !make_walls({0, -1}, {0, 1}), "no post at (0,1)")
 
-	// A wall dragged from a tower past two corners is split at each.
+	// A wall dragged from a tower past two corners is split at each, and
+	// leaves out the base's side between them.
 	testing.expect(t, build({0, 5}))
 	testing.expect(t, make_walls({0, -1}, {0, 5}))
 	testing.expect(t, wall_index({0, 3}, {0, 5}) >= 0)
+	testing.expect(t, wall_index({0, 2}, {0, 3}) < 0)
 	testing.expect(t, wall_index({0, -1}, {0, 5}) < 0)
-	testing.expect_value(t, len(g.walls), 3)
+	testing.expect_value(t, len(g.walls), 2)
 
 	// The middle of the base takes no tower.
 	testing.expect(t, !build(g.base))
@@ -554,16 +569,23 @@ walling_in_the_base_blocks_the_route :: proc(t: ^testing.T) {
 	setup()
 	defer teardown()
 
-	corners := base_corners()
-	for i in 0 ..< 5 {
-		testing.expect(t, make_walls(corners[i], corners[i + 1]))
-	}
-	// Five sides shut: enemies go round to the open one.
+	// The entrance is above the base, but enemies go round to the door.
 	expect_valid_route(t)
-	last := cell_verts(route[len(route) - 1])
-	testing.expect(t, slice.contains(last[:], corners[5]) && slice.contains(last[:], corners[0]), "route comes in the open side")
+	testing.expect_value(t, route[len(route) - 1], base_door_cell())
 
-	testing.expect(t, make_walls(corners[5], corners[0]))
+	// A wall along the line of the door leaves the door open.
+	a, b := base_side(g.base_door)
+	testing.expect(t, build({1, 4}))
+	testing.expect(t, build({-4, 4}))
+	testing.expect(t, make_walls({1, 4}, {-4, 4}))
+	testing.expect(t, crossable(t, a, b))
+	expect_valid_route(t)
+
+	// Shutting the triangle outside the door does block the route.
+	out := a + b - g.base
+	testing.expect(t, build(out))
+	testing.expect(t, make_walls(a, out))
+	testing.expect(t, make_walls(b, out))
 	testing.expect(t, !route_ok)
 	testing.expect(t, !can_start_wave())
 }
@@ -576,7 +598,8 @@ towers_on_base_corners_keep_their_walls :: proc(t: ^testing.T) {
 	testing.expect(t, build({0, 3}))
 	testing.expect(t, build({0, 5}))
 	testing.expect(t, make_walls({0, 3}, {0, 5}))
-	testing.expect(t, make_walls({0, 2}, {0, 3}))
+	testing.expect(t, build({0, 0}))
+	testing.expect(t, make_walls({0, 0}, {0, 2}))
 	testing.expect_value(t, len(g.walls), 2)
 
 	// The corner still holds the walls up once its tower is gone.
@@ -584,13 +607,13 @@ towers_on_base_corners_keep_their_walls :: proc(t: ^testing.T) {
 	sell_selected()
 	testing.expect_value(t, tower_at({0, 3}), -1)
 	testing.expect_value(t, len(g.walls), 2)
-	testing.expect(t, !crossable(t, {0, 3}, {0, 4}) && !crossable(t, {0, 2}, {0, 3}), "the walls still block")
+	testing.expect(t, !crossable(t, {0, 3}, {0, 4}), "the wall still blocks")
 
 	// Selling the tower at the other end does take its wall.
 	g.selected = tower_at({0, 5})
 	sell_selected()
 	testing.expect_value(t, len(g.walls), 1)
-	testing.expect(t, wall_index({0, 2}, {0, 3}) >= 0)
+	testing.expect(t, wall_index({0, 0}, {0, 2}) >= 0)
 	expect_layout_consistent(t)
 }
 
