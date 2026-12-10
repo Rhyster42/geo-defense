@@ -37,8 +37,7 @@ Game :: struct {
 	wall_sel:          Maybe(Wall),
 	// Where the pointer went down, so the release knows what it finishes.
 	press:             Press,
-	// The shop item pressed was already the one being placed (tapping it again cancels).
-	press_was_placing: bool,
+	menu:              Menu,
 	over_at:           f32, // g.time when the game ended
 }
 
@@ -69,6 +68,7 @@ reset_game :: proc() {
 	g.dragging = false
 	g.wall_sel = nil
 	g.press = .None
+	g.menu = .None
 	g.leak_flash = 0
 	roll_map()
 	recompute_flow()
@@ -83,6 +83,7 @@ start_wave :: proc() {
 	if !can_start_wave() {return}
 	// Building is locked for the whole wave; upgrades stay allowed.
 	g.placing = false
+	if g.menu == .Shop {g.menu = .None}
 	g.dragging = false
 	g.wall_sel = nil
 	g.wave += 1
@@ -106,6 +107,8 @@ start_wave :: proc() {
 }
 
 update :: proc(dt: f32) {
+	// Help and settings stop everything, timers included.
+	if paused_by_menu() {return}
 	g.time += dt
 	g.leak_flash = max(0, g.leak_flash - dt)
 	if g.state != .Playing {

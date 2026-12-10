@@ -22,30 +22,6 @@ Pointer :: struct {
 
 pointer: Pointer
 
-shop_rect :: proc(i: int) -> rl.Rectangle {
-	return {FIELD_W + 16, f32(HUD_H + 40 + i * 84), 224, 74}
-}
-
-upgrade_rect :: proc() -> rl.Rectangle {
-	return {FIELD_W + 16, f32(HUD_H + 396), 224, 52}
-}
-
-sell_rect :: proc() -> rl.Rectangle {
-	return {FIELD_W + 16, f32(HUD_H + 456), 224, 52}
-}
-
-start_rect :: proc() -> rl.Rectangle {
-	return {FIELD_W + 16, SCREEN_H - 82, 224, 60}
-}
-
-speed_rect :: proc() -> rl.Rectangle {
-	return {930, 12, 180, 56}
-}
-
-on_board :: proc(p: Vec2) -> bool {
-	return p.x >= 0 && p.x < FIELD_W && p.y >= HUD_H && p.y < SCREEN_H
-}
-
 // Upgrades don't change the route, so they're allowed mid-wave.
 upgrade_selected :: proc() {
 	if g.selected < 0 {return}
@@ -76,6 +52,28 @@ pick_shop :: proc(k: Tower_Kind) {
 	g.place_kind = k
 	g.selected = -1
 	g.wall_sel = nil
+	if g.menu == .Shop {g.menu = .None}
+}
+
+// Opening a menu drops whatever was in progress on the board.
+open_menu :: proc(m: Menu) {
+	cancel()
+	g.menu = m
+}
+
+// The SHOP button: opens the tower list, or cancels a tower being placed.
+// Building is locked during waves, so it does nothing then.
+press_shop_button :: proc() {
+	if g.wave_active {return}
+	if g.placing {
+		g.placing = false
+		return
+	}
+	if g.menu == .Shop {
+		g.menu = .None
+	} else {
+		open_menu(.Shop)
+	}
 }
 
 place_tower :: proc(v: [2]int) -> bool {
@@ -103,14 +101,21 @@ handle_input :: proc() {
 	if rl.IsKeyPressed(.R) {reset_game(); return}
 
 	if g.state == .Playing {
-		if rl.IsKeyPressed(.SPACE) {start_wave()}
-		if rl.IsKeyPressed(.F) {toggle_speed()}
-		if rl.IsKeyPressed(.ONE) {pick_shop(.Pulse)}
-		if rl.IsKeyPressed(.TWO) {pick_shop(.Frost)}
-		if rl.IsKeyPressed(.THREE) {pick_shop(.Cannon)}
-		if rl.IsKeyPressed(.U) {upgrade_selected()}
-		if rl.IsKeyPressed(.S) {sell_selected()}
-		if rl.IsKeyPressed(.ESCAPE) || rl.IsMouseButtonPressed(.RIGHT) {cancel()}
+		if rl.IsKeyPressed(.ESCAPE) || rl.IsMouseButtonPressed(.RIGHT) {
+			if g.menu != .None {g.menu = .None} else {cancel()}
+		}
+		if rl.IsKeyPressed(.H) {
+			if g.menu == .Help {g.menu = .None} else {open_menu(.Help)}
+		}
+		if !paused_by_menu() {
+			if rl.IsKeyPressed(.SPACE) {start_wave()}
+			if rl.IsKeyPressed(.F) {toggle_speed()}
+			if rl.IsKeyPressed(.ONE) {pick_shop(.Pulse)}
+			if rl.IsKeyPressed(.TWO) {pick_shop(.Frost)}
+			if rl.IsKeyPressed(.THREE) {pick_shop(.Cannon)}
+			if rl.IsKeyPressed(.U) {upgrade_selected()}
+			if rl.IsKeyPressed(.S) {sell_selected()}
+		}
 	}
 
 	if pointer.pressed {pointer_pressed(screen_to_game(pointer.press_pos))}
@@ -122,7 +127,7 @@ handle_input :: proc() {
 pointer_pressed :: proc(p: Vec2) {
 	g.press = .None
 	// Works on the game-over screen too, and never counts as a game tap.
-	if feedback_enabled() && rl.CheckCollisionPointRec(p, feedback_rect()) {
+	if feedback_shown() && rl.CheckCollisionPointRec(p, feedback_rect()) {
 		platform_open_feedback()
 		return
 	}
@@ -131,12 +136,32 @@ pointer_pressed :: proc(p: Vec2) {
 		return
 	}
 
-	if rl.CheckCollisionPointRec(p, speed_rect()) {
-		toggle_speed()
+	switch g.menu {
+	case .None:
+	case .Help, .Settings:
+		// Tapping the X or anywhere outside closes it.
+		if rl.CheckCollisionPointRec(p, close_rect(g.menu)) || !rl.CheckCollisionPointRec(p, menu_rect(g.menu)) {
+			g.menu = .None
+		}
+		return
+	case .Shop:
+		for k in Tower_Kind {
+			if rl.CheckCollisionPointRec(p, shop_item_rect(k)) {
+				// The list closes so the board is clear to drag the tower onto.
+				g.press = .Shop
+				pick_shop(k)
+				return
+			}
+		}
+		if !rl.CheckCollisionPointRec(p, shop_menu_rect()) {g.menu = .None}
+		// Pressing the SHOP button again closes the list too.
 		return
 	}
-	if p.x >= FIELD_W {
-		press_panel(p)
+
+	if press_button(p) {return}
+	if g.selected >= 0 && rl.CheckCollisionPointRec(p, popup_rect()) {
+		if rl.CheckCollisionPointRec(p, upgrade_rect()) {upgrade_selected()}
+		if rl.CheckCollisionPointRec(p, sell_rect()) {sell_selected()}
 		return
 	}
 	if !on_board(p) {return}
@@ -174,20 +199,17 @@ pointer_pressed :: proc(p: Vec2) {
 	g.wall_sel = nil
 }
 
-press_panel :: proc(p: Vec2) {
-	for k in Tower_Kind {
-		if rl.CheckCollisionPointRec(p, shop_rect(int(k))) && !g.wave_active {
-			g.press = .Shop
-			g.press_was_placing = g.placing && g.place_kind == k
-			pick_shop(k)
-			return
-		}
+// The corner buttons. Returns whether p was on one.
+press_button :: proc(p: Vec2) -> bool {
+	switch {
+	case rl.CheckCollisionPointRec(p, shop_button_rect()):     press_shop_button()
+	case rl.CheckCollisionPointRec(p, settings_button_rect()): open_menu(.Settings)
+	case rl.CheckCollisionPointRec(p, help_button_rect()):     open_menu(.Help)
+	case rl.CheckCollisionPointRec(p, start_rect()):           start_wave()
+	case rl.CheckCollisionPointRec(p, speed_rect()):           toggle_speed()
+	case:                                                      return false
 	}
-	if g.selected >= 0 {
-		if rl.CheckCollisionPointRec(p, upgrade_rect()) {upgrade_selected()}
-		if rl.CheckCollisionPointRec(p, sell_rect()) {sell_selected()}
-	}
-	if rl.CheckCollisionPointRec(p, start_rect()) {start_wave()}
+	return true
 }
 
 pointer_released :: proc(p: Vec2, keep_placing := false) {
@@ -199,22 +221,20 @@ pointer_released :: proc(p: Vec2, keep_placing := false) {
 	}
 	if !g.placing || press == .None {return}
 
+	// Let go on the shop item that was pressed (a tap): stay ready to place,
+	// then tap the board.
+	if press == .Shop && rl.CheckCollisionPointRec(p, shop_item_rect(g.place_kind)) {return}
+
 	// A press on a shop item or the board, then let go on the board: build
-	// there. That covers dragging a tower out of the shop, and clicking or
-	// tapping the shop and then the board.
+	// there. That covers dragging a tower out of the shop, and tapping the
+	// shop and then the board.
 	if on_board(p) {
 		v, _ := vertex_near(p)
 		// A spot that can't be built on leaves placing on, to try elsewhere.
 		if place_tower(v) && !keep_placing {g.placing = false}
 		return
 	}
-	// Let go on the shop item that was pressed: stay ready to place, unless
-	// it was already selected, in which case the second tap cancels.
-	if press == .Shop && rl.CheckCollisionPointRec(p, shop_rect(int(g.place_kind))) {
-		if g.press_was_placing {g.placing = false}
-		return
-	}
-	// Let go anywhere else: cancel.
+	// Let go on a button: cancel.
 	g.placing = false
 }
 

@@ -5,11 +5,13 @@ import "core:math"
 import "core:math/rand"
 import rl "vendor:raylib"
 
-// The board is a hexagon cut into triangles.
+// The board is a hexagon cut into triangles, longer along the top and bottom
+// than down its slanted sides.
 //
 // Vertices are the triangle corners towers sit on. They use axial coordinates
-// (q, r) with (0, 0) in the middle of the board: q steps right along a row,
-// r steps down-right to the next row.
+// (q, r): q steps right along a row, r steps down-right to the next row.
+// Row 0 is the middle row; rows run from -HEX_N at the top to HEX_N at the
+// bottom. The board is every vertex within Q_LO <= q, q + r <= Q_HI.
 //
 // Cells are the triangles enemies walk through. {q, r, 0} points down, with
 // corners (q,r), (q+1,r), (q,r+1); {q, r, 1} points up, with corners
@@ -28,11 +30,16 @@ Cell :: [3]int
 EDGE_DIRS :: [3][2]int{{1, 0}, {0, 1}, {-1, 1}}
 HEX_DIRS :: [6][2]int{{1, 0}, {0, 1}, {-1, 1}, {-1, 0}, {0, -1}, {1, -1}}
 
-VERT_COUNT :: 3 * HEX_N * HEX_N + 3 * HEX_N + 1
-CELL_COUNT :: 6 * HEX_N * HEX_N
-BORDER_COUNT :: 6 * HEX_N
-// Vertex and cell coordinates run from -HEX_N to HEX_N; arrays index them +HEX_N.
-SPAN :: 2 * HEX_N + 1
+// Ends of the middle row, which is HEX_L + HEX_N edges long.
+Q_LO :: -(HEX_L + HEX_N) / 2
+Q_HI :: Q_LO + HEX_L + HEX_N
+
+VERT_COUNT :: (2 * HEX_N + 1) * (HEX_L + HEX_N + 1) - HEX_N * (HEX_N + 1)
+CELL_COUNT :: 4 * HEX_N * HEX_L + 2 * HEX_N * HEX_N
+BORDER_COUNT :: 2 * HEX_L + 4 * HEX_N
+// Arrays index vertices and cells by (q - Q_LO, r + HEX_N).
+Q_SPAN :: Q_HI - Q_LO + 1
+R_SPAN :: 2 * HEX_N + 1
 
 // Fewest pixels between the entrance and the base, so the route is never trivial.
 BASE_MIN_DIST :: 5 * TRI
@@ -54,15 +61,15 @@ all_verts: [VERT_COUNT][2]int
 all_cells: [CELL_COUNT]Cell
 border_edges: [BORDER_COUNT]Portal
 
-// blocked[d][x][y]: wall on the edge from vertex (x,y) - HEX_N in direction EDGE_DIRS[d].
-blocked: [3][SPAN][SPAN]bool
+// blocked[d][i][j]: wall on the edge from vertex (i + Q_LO, j - HEX_N) in direction EDGE_DIRS[d].
+blocked: [3][Q_SPAN][R_SPAN]bool
 
 // Steps from each cell to the base, -1 when the base can't be reached. Read with dist_at.
-flow_dist: [SPAN][SPAN][2]int
+flow_dist: [Q_SPAN][R_SPAN][2]int
 
 // Cells enemies walk from the entrance to the base, in order.
 route: [dynamic]Cell
-route_on: [SPAN][SPAN][2]bool
+route_on: [Q_SPAN][R_SPAN][2]bool
 route_ok: bool
 
 @(init)
@@ -70,7 +77,7 @@ init_board :: proc "contextless" () {
 	context = runtime.default_context()
 	nv, nc, nb := 0, 0, 0
 	for r in -HEX_N ..= HEX_N {
-		for q in -HEX_N ..= HEX_N {
+		for q in Q_LO ..= Q_HI {
 			if in_verts({q, r}) {
 				all_verts[nv] = {q, r}
 				nv += 1
@@ -91,13 +98,18 @@ init_board :: proc "contextless" () {
 	assert(nv == VERT_COUNT && nc == CELL_COUNT && nb == BORDER_COUNT)
 }
 
-// Rings out from the middle of the board: 0 for the middle, HEX_N on the border.
-hex_dist :: proc "contextless" (v: [2]int) -> int {
-	return max(abs(v.x), abs(v.y), abs(v.x + v.y))
+// Steps between two vertices along edges: 1 for neighbours.
+hex_dist :: proc "contextless" (d: [2]int) -> int {
+	return max(abs(d.x), abs(d.y), abs(d.x + d.y))
+}
+
+// Rings in from the border: 0 on the border, negative off the board.
+border_dist :: proc "contextless" (v: [2]int) -> int {
+	return min(HEX_N - abs(v.y), v.x - Q_LO, v.x + v.y - Q_LO, Q_HI - v.x, Q_HI - v.x - v.y)
 }
 
 in_verts :: proc "contextless" (v: [2]int) -> bool {
-	return hex_dist(v) <= HEX_N
+	return border_dist(v) >= 0
 }
 
 cell_verts :: proc "contextless" (c: Cell) -> [3][2]int {
@@ -157,24 +169,31 @@ edge_slot :: proc(a, b: [2]int) -> (d: int, from: [2]int) {
 
 edge_blocked :: proc(a, b: [2]int) -> bool {
 	d, v := edge_slot(a, b)
-	return blocked[d][v.x + HEX_N][v.y + HEX_N]
+	return blocked[d][v.x - Q_LO][v.y + HEX_N]
 }
 
 block_edge :: proc(a, b: [2]int) {
 	d, v := edge_slot(a, b)
-	blocked[d][v.x + HEX_N][v.y + HEX_N] = true
+	blocked[d][v.x - Q_LO][v.y + HEX_N] = true
 }
 
 dist_at :: proc(c: Cell) -> int {
-	return flow_dist[c.x + HEX_N][c.y + HEX_N][c.z]
+	return flow_dist[c.x - Q_LO][c.y + HEX_N][c.z]
+}
+
+set_dist :: proc(c: Cell, d: int) {
+	flow_dist[c.x - Q_LO][c.y + HEX_N][c.z] = d
 }
 
 is_route :: proc(c: Cell) -> bool {
-	return route_on[c.x + HEX_N][c.y + HEX_N][c.z]
+	return route_on[c.x - Q_LO][c.y + HEX_N][c.z]
 }
 
+// The middle row's midpoint, in q, sits at the middle of the screen.
+Q_MID :: f32(Q_LO + Q_HI) / 2
+
 vertex_pos :: proc(v: [2]int) -> Vec2 {
-	return {BOARD_CX + TRI * (f32(v.x) + f32(v.y) / 2), BOARD_CY + TRI * SQRT3 / 2 * f32(v.y)}
+	return {BOARD_CX + TRI * (f32(v.x) + f32(v.y) / 2 - Q_MID), BOARD_CY + TRI * SQRT3 / 2 * f32(v.y)}
 }
 
 cell_center :: proc(c: Cell) -> Vec2 {
@@ -185,7 +204,7 @@ cell_center :: proc(c: Cell) -> Vec2 {
 // Nearest vertex to a point, and how far away it is. Can be off the board.
 vertex_near :: proc(p: Vec2) -> (v: [2]int, dist: f32) {
 	fr := (p.y - BOARD_CY) / (TRI * SQRT3 / 2)
-	fq := (p.x - BOARD_CX) / TRI - fr / 2
+	fq := (p.x - BOARD_CX) / TRI - fr / 2 + Q_MID
 	fs := -fq - fr
 	q, r, s := math.round(fq), math.round(fr), math.round(fs)
 	// Rounding all three can leave them not summing to zero; fix the one
@@ -243,7 +262,7 @@ roll_map :: proc() {
 	g.entrance = border_edges[rand.int_max(BORDER_COUNT)]
 	for {
 		g.base = all_verts[rand.int_max(VERT_COUNT)]
-		if hex_dist(g.base) > HEX_N - 2 {continue}
+		if border_dist(g.base) < 2 {continue}
 		if rl.Vector2Distance(portal_mid(g.entrance), vertex_pos(g.base)) >= BASE_MIN_DIST {break}
 	}
 }
@@ -268,7 +287,7 @@ recompute_flow :: proc() {
 	head, tail := 0, 0
 	for c in all_cells {
 		if !is_base_cell(c) {continue}
-		flow_dist[c.x + HEX_N][c.y + HEX_N][c.z] = 0
+		set_dist(c, 0)
 		queue[tail] = c
 		tail += 1
 	}
@@ -278,7 +297,7 @@ recompute_flow :: proc() {
 		for s in cell_sides(c) {
 			n := s.next
 			if can_cross(s) && dist_at(n) < 0 {
-				flow_dist[n.x + HEX_N][n.y + HEX_N][n.z] = dist_at(c) + 1
+				set_dist(n, dist_at(c) + 1)
 				queue[tail] = n
 				tail += 1
 			}
@@ -322,7 +341,7 @@ build_route :: proc() {
 	last := prev
 	for {
 		append(&route, c)
-		route_on[c.x + HEX_N][c.y + HEX_N][c.z] = true
+		route_on[c.x - Q_LO][c.y + HEX_N][c.z] = true
 		n, ok := next_step(c, prev + last)
 		if !ok {break}
 		prev, last = last, step_dir(c, n)

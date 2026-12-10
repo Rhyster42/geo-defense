@@ -2,32 +2,31 @@ package main
 
 import rl "vendor:raylib"
 
-HUD_H :: 80
-PANEL_W :: 256
-// The play area left of the panel and under the HUD.
-FIELD_W :: 1088
-FIELD_H :: 704
-SCREEN_W :: FIELD_W + PANEL_W
-SCREEN_H :: HUD_H + FIELD_H
+// The game is laid out for this area and scaled to fit the screen (view.odin).
+SCREEN_W :: 1344
+SCREEN_H :: 784
 
-// The board is a hexagon cut into triangles, HEX_N triangles along each side,
-// as tall as the field less a margin so towers on the border fit.
+// The board is a hexagon cut into triangles, stretched sideways to fill the
+// screen: HEX_N triangles down each slanted side and HEX_L along the top and
+// bottom. The buttons sit in the four corners the hexagon leaves free.
 HEX_N :: 6
-BOARD_H :: FIELD_H - 64
+HEX_L :: 11
+// Height of the board, leaving a margin so towers on the border fit.
+BOARD_H :: SCREEN_H - 56
 SQRT3 :: 1.7320508075688772
 // Side of one triangle: the distance between neighbouring tower spots.
 TRI :: f32(BOARD_H) / (SQRT3 * HEX_N)
 // Distance between the centres of neighbouring triangles: one enemy step.
 STEP :: TRI / SQRT3
 // Middle of the board.
-BOARD_CX :: FIELD_W / 2
-BOARD_CY :: HUD_H + FIELD_H / 2
+BOARD_CX :: SCREEN_W / 2
+BOARD_CY :: SCREEN_H / 2
 
 // Pointer distance (px) from an intersection that counts as touching its tower.
 TOWER_HIT :: 26
 // Pointer distance (px) from a wall line that counts as touching the wall.
 WALL_HIT :: 14
-// The same for fingers. Tower spots are TRI (about 62px) apart, so these stay under half that.
+// The same for fingers. Tower spots are TRI (about 70px) apart, so these stay under half that.
 TOWER_HIT_TOUCH :: 30
 WALL_HIT_TOUCH :: 22
 

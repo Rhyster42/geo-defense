@@ -1,10 +1,13 @@
 package main
 
+import "core:fmt"
 import "core:strings"
 import rl "vendor:raylib"
 
 // The FEEDBACK button opens the feedback form (FEEDBACK_URL in config.odin)
-// with this build's version and the player's device already filled in.
+// with this build's version and the player's device already filled in. It's
+// in the settings menu, so it can't be bumped mid-game, and on the game-over
+// screen.
 //
 // Browsers only let a page open a new tab while it's handling the tap itself,
 // and the game handles taps a frame later, so on the web the page opens the
@@ -18,8 +21,15 @@ feedback_enabled :: proc() -> bool {
 	return FEEDBACK_URL != ""
 }
 
+// Whether the button is on screen right now.
+feedback_shown :: proc() -> bool {
+	return feedback_enabled() && (g.state == .Game_Over || g.menu == .Settings)
+}
+
 feedback_rect :: proc() -> rl.Rectangle {
-	return {FIELD_W + 16, SCREEN_H - 134, 224, 44}
+	if g.state == .Game_Over {return {SCREEN_W / 2 - 130, 470, 260, 56}}
+	m := menu_rect(.Settings)
+	return {m.x + m.width / 2 - 130, m.y + 110, 260, 56}
 }
 
 // Fills the GAME_VERSION and GAME_DEVICE markers in a pre-filled form link.
@@ -57,14 +67,15 @@ init_feedback :: proc() {
 }
 
 draw_feedback_button :: proc() {
-	if !feedback_enabled() {return}
+	if !feedback_shown() {return}
 	r := feedback_rect()
 	draw_button(r, COL_PATH_EDGE, true, hot(r))
-	button_label(r, "FEEDBACK", fs(18, 22), COL_TEXT)
+	button_label(r, "SEND FEEDBACK", fs(20, 24), COL_TEXT)
 }
 
-draw_version :: proc() {
-	size := fs(14, 16)
-	label := strings.clone_to_cstring(VERSION, context.temp_allocator)
-	text_center(label, FIELD_W + PANEL_W / 2, SCREEN_H - size - 2, size, COL_DIM)
+// Which build this is, so feedback can say which version it's about.
+draw_version :: proc(cx, y: i32) {
+	size := fs(16, 20)
+	label := fmt.ctprintf("Version %s", VERSION)
+	text_center(label, cx, y, size, COL_DIM)
 }

@@ -13,9 +13,10 @@ Web build (needs Emscripten; see the top of build_web.sh):
 
 Then open http://localhost:8000.
 
-On phones and tablets it plays in the browser with touch: drag a tower from
-the shop onto the board, drag tower to tower (or to a corner of the base) for
-a wall, tap a wall twice to remove it. For the whole screen without browser
+On phones and tablets it plays in the browser with touch: open the SHOP and
+drag a tower onto the board, drag tower to tower (or to a corner of the base)
+for a wall, tap a wall twice to remove it. The ? button explains the rest, and
+the feedback button is under settings. For the whole screen without browser
 bars, add it to the home screen (iPhone: Share > Add to Home Screen; Android:
 menu > Add to Home screen). To test on a phone over your local network, serve with
 `python3 -m http.server -d build/web 8000 --bind 0.0.0.0` and open

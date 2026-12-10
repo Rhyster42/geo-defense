@@ -33,7 +33,7 @@ game_frame :: proc() {
 	dt := min(rl.GetFrameTime(), 0.05)
 	// The game waits while the phone is upright.
 	paused := needs_rotate()
-	platform_show_feedback_button(feedback_enabled() && !paused)
+	platform_show_feedback_button(feedback_shown() && !paused)
 	if !paused {
 		handle_input()
 		update(dt * g.speed)
@@ -48,8 +48,7 @@ game_frame :: proc() {
 		// Keep particles and range circles out of the bars around the game.
 		rl.BeginScissorMode(i32(view.offset.x), i32(view.offset.y), i32(SCREEN_W * view.scale), i32(SCREEN_H * view.scale))
 		draw_world()
-		draw_hud()
-		draw_panel()
+		draw_ui()
 		if g.state == .Game_Over {draw_game_over()}
 		rl.EndScissorMode()
 		rl.EndMode2D()

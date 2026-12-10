@@ -9,8 +9,9 @@ package main
 //
 //	odin test src -define:ODIN_TEST_THREADS=1
 //
-// Board coordinates are axial (see map.odin): (0,0) is the middle, rows run
-// from r = -6 at the top to r = 6 at the bottom, and q steps right along a row.
+// Board coordinates are axial (see map.odin): rows run from r = -6 at the top
+// to r = 6 at the bottom, q steps right along a row, and the middle row runs
+// from q = Q_LO (-8) to Q_HI (9).
 
 import "core:math/rand"
 import "core:slice"
@@ -19,7 +20,7 @@ import "core:testing"
 import "core:time"
 import rl "vendor:raylib"
 
-// The top border edge just left of the middle, and the cell inside it.
+// A top border edge left of the middle, and the cell inside it.
 TOP_ENTRANCE :: Portal{a = {2, -6}, b = {3, -6}, cell = {2, -6, 0}}
 // Three rows below the middle, near the centre line. Its six corners are
 // (0,3), (-1,4), (-2,4), (-2,3), (-1,2) and (0,2).
@@ -95,7 +96,7 @@ rect_center :: proc(r: rl.Rectangle) -> Vec2 {
 }
 
 shop_center :: proc(k: Tower_Kind) -> Vec2 {
-	return rect_center(shop_rect(int(k)))
+	return rect_center(shop_item_rect(k))
 }
 
 // Runs one wave through `update`, like the game loop minus input and drawing.
@@ -169,19 +170,24 @@ board_is_a_hexagon_of_triangles :: proc(t: ^testing.T) {
 	setup()
 	defer teardown()
 
-	// A hexagon with 6 triangles a side: 6 * 6^2 triangles, 3*6^2 + 3*6 + 1
-	// corners, and 6 edges along each of its six sides.
-	testing.expect_value(t, len(all_cells), 216)
-	testing.expect_value(t, len(all_verts), 127)
-	testing.expect_value(t, len(border_edges), 36)
+	// 6 triangles down each slanted side and 11 along the top and bottom:
+	// 6 rows of 2*11+1 .. 2*16+1 triangles above the middle and the same below.
+	testing.expect_value(t, len(all_cells), 336)
+	testing.expect_value(t, len(all_verts), 192)
+	testing.expect_value(t, len(border_edges), 2 * 11 + 4 * 6)
 
-	// It fits the field, and is as tall as the field allows.
+	// It fits the screen, as tall as it allows, and centred.
+	lo, hi := Vec2{1e9, 1e9}, Vec2{-1e9, -1e9}
 	for v in all_verts {
 		p := vertex_pos(v)
-		testing.expectf(t, p.x > 0 && p.x < FIELD_W && p.y > HUD_H && p.y < SCREEN_H, "vertex %v is off the field at %v", v, p)
+		lo = {min(lo.x, p.x), min(lo.y, p.y)}
+		hi = {max(hi.x, p.x), max(hi.y, p.y)}
 	}
-	top, bottom := vertex_pos({0, -HEX_N}), vertex_pos({0, HEX_N})
-	testing.expect(t, abs(bottom.y - top.y - BOARD_H) < 0.01)
+	testing.expect(t, abs(hi.y - lo.y - BOARD_H) < 0.01)
+	testing.expect(t, lo.x > 24 && hi.x < SCREEN_W - 24 && lo.y > 24 && hi.y < SCREEN_H - 24, "border towers would be cut off")
+	testing.expect(t, abs((lo.x + hi.x) / 2 - SCREEN_W / 2) < 0.01 && abs((lo.y + hi.y) / 2 - SCREEN_H / 2) < 0.01)
+	// Much wider than it is tall, to fill the screen.
+	testing.expect(t, hi.x - lo.x > 1.5 * (hi.y - lo.y))
 
 	for c in all_cells {
 		vs := cell_verts(c)
@@ -203,7 +209,7 @@ board_is_a_hexagon_of_triangles :: proc(t: ^testing.T) {
 	}
 	for e in border_edges {
 		testing.expect(t, is_border_edge(e.a, e.b))
-		testing.expect(t, hex_dist(e.a) == HEX_N && hex_dist(e.b) == HEX_N)
+		testing.expect(t, border_dist(e.a) == 0 && border_dist(e.b) == 0)
 	}
 }
 
@@ -282,16 +288,16 @@ full_wall_blocks_route :: proc(t: ^testing.T) {
 	defer teardown()
 
 	// Corner to corner through the middle: the entrance is above, the base below.
-	testing.expect(t, build({-HEX_N, 0}))
-	testing.expect(t, build({HEX_N, 0}))
-	testing.expect(t, make_walls({-HEX_N, 0}, {HEX_N, 0}))
+	testing.expect(t, build({Q_LO, 0}))
+	testing.expect(t, build({Q_HI, 0}))
+	testing.expect(t, make_walls({Q_LO, 0}, {Q_HI, 0}))
 	testing.expect(t, !route_ok)
 	testing.expect_value(t, dist_at(g.entrance.cell), -1)
 	testing.expect(t, !can_start_wave())
 	start_wave()
 	testing.expect(t, !g.wave_active, "a blocked board must not start a wave")
 
-	remove_wall(wall_index({-HEX_N, 0}, {HEX_N, 0}))
+	remove_wall(wall_index({Q_LO, 0}, {Q_HI, 0}))
 	expect_valid_route(t)
 	testing.expect(t, can_start_wave())
 }
@@ -302,12 +308,12 @@ route_detours_through_gap :: proc(t: ^testing.T) {
 	defer teardown()
 
 	// Across the middle row, leaving one edge open at the right-hand corner.
-	testing.expect(t, build({-HEX_N, 0}))
-	testing.expect(t, build({HEX_N - 1, 0}))
-	testing.expect(t, make_walls({-HEX_N, 0}, {HEX_N - 1, 0}))
+	testing.expect(t, build({Q_LO, 0}))
+	testing.expect(t, build({Q_HI - 1, 0}))
+	testing.expect(t, make_walls({Q_LO, 0}, {Q_HI - 1, 0}))
 
 	expect_valid_route(t)
-	gap := edge_cells({HEX_N - 1, 0}, {HEX_N, 0})
+	gap := edge_cells({Q_HI - 1, 0}, {Q_HI, 0})
 	testing.expect(t, slice.contains(route[:], gap[0]))
 	testing.expect(t, slice.contains(route[:], gap[1]))
 }
@@ -325,7 +331,7 @@ entrance_on_border_and_base_inside :: proc(t: ^testing.T) {
 		ok := in_grid(p.cell) && slice.contains(vs[:], p.a) && slice.contains(vs[:], p.b)
 		testing.expectf(t, ok, "entrance cell %v isn't the one inside the gap", p.cell)
 
-		testing.expectf(t, hex_dist(g.base) <= HEX_N - 2, "base %v has corners on the border", g.base)
+		testing.expectf(t, border_dist(g.base) >= 2, "base %v has corners on the border", g.base)
 		d := rl.Vector2Distance(portal_mid(p), vertex_pos(g.base))
 		testing.expectf(t, d >= BASE_MIN_DIST, "base %v is too close to the entrance", g.base)
 
@@ -339,9 +345,9 @@ enemies_walk_the_route :: proc(t: ^testing.T) {
 	setup()
 	defer teardown()
 
-	testing.expect(t, build({-HEX_N, 0}))
-	testing.expect(t, build({HEX_N - 1, 0}))
-	testing.expect(t, make_walls({-HEX_N, 0}, {HEX_N - 1, 0}))
+	testing.expect(t, build({Q_LO, 0}))
+	testing.expect(t, build({Q_HI - 1, 0}))
+	testing.expect(t, make_walls({Q_LO, 0}, {Q_HI - 1, 0}))
 	expect_valid_route(t)
 
 	spawn_enemy(.Triangle)
@@ -412,13 +418,13 @@ wall_rules :: proc(t: ^testing.T) {
 	setup()
 	defer teardown()
 
-	for v in ([][2]int{{-2, -2}, {0, -1}, {0, -6}, {3, -6}, {-6, 0}, {-6, 3}, {1, -6}, {1, -3}}) {
+	for v in ([][2]int{{-2, -2}, {0, -1}, {0, -6}, {3, -6}, {Q_LO, 0}, {Q_LO, 3}, {1, -6}, {1, -3}}) {
 		testing.expect(t, build(v))
 	}
 	testing.expect(t, !make_walls({-2, -2}, {0, -1}), "not on one line")
 	testing.expect(t, !make_walls({-2, -2}, {-2, -2}), "same tower")
 	testing.expect(t, !make_walls({0, -6}, {3, -6}), "along the top border")
-	testing.expect(t, !make_walls({-6, 0}, {-6, 3}), "along a slanted border")
+	testing.expect(t, !make_walls({Q_LO, 0}, {Q_LO, 3}), "along a slanted border")
 	testing.expect(t, !make_walls({-2, -2}, {-2, 1}), "no post at one end")
 	testing.expect_value(t, len(g.walls), 0)
 
@@ -621,8 +627,8 @@ buying_and_upgrading :: proc(t: ^testing.T) {
 	testing.expect(t, build({2, -2}))
 	testing.expect_value(t, g.money, 50)
 	testing.expect(t, !build({2, -2}), "vertex already taken")
-	testing.expect(t, !build({HEX_N + 1, 0}), "off the board")
-	testing.expect(t, !build({4, 4}), "off the board past a slanted edge")
+	testing.expect(t, !build({Q_HI + 1, 0}), "off the board")
+	testing.expect(t, !build({6, 4}), "off the board past a slanted edge")
 	testing.expect(t, !build({1, -1}, .Cannon), "can't afford")
 	testing.expect_value(t, g.money, 50)
 
@@ -718,7 +724,7 @@ strong_maze_survives_ten_waves :: proc(t: ^testing.T) {
 
 	// Three rows of wall with gaps at alternating ends make a zig-zag down
 	// from the entrance to the base.
-	rows := [3][2][2]int{{{-1, -4}, {6, -4}}, {{-4, -2}, {5, -2}}, {{-5, 0}, {6, 0}}}
+	rows := [3][2][2]int{{{-3, -4}, {Q_HI, -4}}, {{-6, -2}, {Q_HI - 1, -2}}, {{Q_LO + 1, 0}, {Q_HI, 0}}}
 	for row in rows {
 		testing.expect(t, build(row[0]))
 		testing.expect(t, build(row[1]))
@@ -727,7 +733,7 @@ strong_maze_survives_ten_waves :: proc(t: ^testing.T) {
 	expect_valid_route(t)
 
 	// Fully upgraded towers in every lane.
-	lanes := [][2]int{{-2, -3}, {1, -3}, {4, -3}, {-4, -1}, {-1, -1}, {2, -1}, {4, -1}, {-5, 1}, {-3, 1}, {0, 1}, {2, 1}, {1, -5}}
+	lanes := [][2]int{{-2, -3}, {2, -3}, {6, -3}, {-5, -1}, {-1, -1}, {3, -1}, {6, -1}, {-6, 1}, {-3, 1}, {1, 1}, {4, 1}, {2, -5}}
 	kinds := [3]Tower_Kind{.Pulse, .Cannon, .Frost}
 	for v, i in lanes {
 		testing.expect(t, build(v, kinds[i % 3]))
@@ -782,18 +788,26 @@ view_fits_and_centres_the_game :: proc(t: ^testing.T) {
 	testing.expect(t, compact())
 }
 
+// Taps the SHOP button to open the tower list.
+open_shop :: proc(t: ^testing.T, loc := #caller_location) {
+	tap(rect_center(shop_button_rect()))
+	testing.expect_value(t, g.menu, Menu.Shop, loc = loc)
+}
+
 @(test)
 drag_from_shop_builds_where_released :: proc(t: ^testing.T) {
 	setup()
 	defer teardown()
 
 	money := g.money
+	open_shop(t)
 	drag(shop_center(.Frost), vertex_pos({1, -2}) + {6, -5}) // near enough to snap
 	testing.expect_value(t, len(g.towers), 1)
 	testing.expect_value(t, g.towers[0].kind, Tower_Kind.Frost)
 	testing.expect_value(t, g.towers[0].vert, [2]int{1, -2})
 	testing.expect_value(t, g.money, money - tower_cost(.Frost))
 	testing.expect(t, !g.placing, "one drag builds one tower")
+	testing.expect_value(t, g.menu, Menu.None)
 }
 
 @(test)
@@ -801,14 +815,17 @@ tap_shop_then_board_builds :: proc(t: ^testing.T) {
 	setup()
 	defer teardown()
 
+	open_shop(t)
 	tap(shop_center(.Cannon))
-	testing.expect(t, g.placing, "tapping the shop gets ready to place")
+	testing.expect(t, g.placing, "tapping a tower gets ready to place it")
+	testing.expect_value(t, g.menu, Menu.None)
 	testing.expect_value(t, len(g.towers), 0)
 	tap(vertex_pos({2, -3}))
 	testing.expect_value(t, tower_at({2, -3}), 0)
 	testing.expect(t, !g.placing)
 
 	// Shift (desktop) keeps placing the same tower.
+	open_shop(t)
 	tap(shop_center(.Pulse))
 	pointer_pressed(vertex_pos({3, -3}))
 	pointer_released(vertex_pos({3, -3}), keep_placing = true)
@@ -821,24 +838,35 @@ placing_cancels :: proc(t: ^testing.T) {
 	setup()
 	defer teardown()
 
-	// Tapping the selected shop item again.
+	// While placing, the SHOP button reads CANCEL.
+	open_shop(t)
 	tap(shop_center(.Pulse))
-	tap(shop_center(.Pulse))
-	testing.expect(t, !g.placing, "second tap on the same tower cancels")
+	tap(rect_center(shop_button_rect()))
+	testing.expect(t, !g.placing)
+	testing.expect_value(t, g.menu, Menu.None)
 
-	// Tapping a different one switches instead.
-	tap(shop_center(.Pulse))
-	tap(shop_center(.Frost))
-	testing.expect(t, g.placing)
-	testing.expect_value(t, g.place_kind, Tower_Kind.Frost)
-
-	// Letting go of a drag off the board.
-	drag(shop_center(.Pulse), {FIELD_W + 100, SCREEN_H - 150})
+	// Tapping outside the list closes it without doing anything else.
+	open_shop(t)
+	tap(vertex_pos({0, 0}))
+	testing.expect_value(t, g.menu, Menu.None)
 	testing.expect(t, !g.placing)
 	testing.expect_value(t, len(g.towers), 0)
 
+	// Tapping SHOP again closes it too.
+	open_shop(t)
+	tap(rect_center(shop_button_rect()))
+	testing.expect_value(t, g.menu, Menu.None)
+
+	// Letting go of a drag on a button.
+	open_shop(t)
+	drag(shop_center(.Pulse), rect_center(start_rect()))
+	testing.expect(t, !g.placing)
+	testing.expect_value(t, len(g.towers), 0)
+	testing.expect(t, !g.wave_active, "dropping a tower on START doesn't start the wave")
+
 	// A spot that can't be built on keeps placing, to try somewhere else.
 	testing.expect(t, build({-3, -1}))
+	open_shop(t)
 	drag(shop_center(.Pulse), vertex_pos({-3, -1}))
 	testing.expect_value(t, len(g.towers), 1)
 	testing.expect(t, g.placing)
@@ -851,9 +879,125 @@ shop_is_locked_during_a_wave :: proc(t: ^testing.T) {
 
 	tap(rect_center(start_rect()))
 	testing.expect(t, g.wave_active, "the START button starts a wave")
-	drag(shop_center(.Pulse), vertex_pos({1, -1}))
+	tap(rect_center(shop_button_rect()))
+	testing.expect_value(t, g.menu, Menu.None)
 	testing.expect(t, !g.placing)
+
+	// Starting a wave closes the list if it's open.
+	g.wave_active = false
+	open_shop(t)
+	start_wave()
+	testing.expect_value(t, g.menu, Menu.None)
+}
+
+@(test)
+corner_ui_stays_clear_of_the_board :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	rects := [dynamic]rl.Rectangle{}
+	defer delete(rects)
+	for r in corner_rects() {append(&rects, r)}
+	append(&rects, money_rect(), lives_rect(), wave_rect())
+	for r in rects {
+		testing.expectf(t, r.x >= 0 && r.y >= 0 && r.x + r.width <= SCREEN_W && r.y + r.height <= SCREEN_H, "%v is off screen", r)
+		// No tower spot close enough for a tower to sit under it, and no
+		// triangle under it.
+		for v in all_verts {
+			p := vertex_pos(v)
+			nearest := Vec2{clamp(p.x, r.x, r.x + r.width), clamp(p.y, r.y, r.y + r.height)}
+			testing.expectf(t, rl.Vector2Distance(p, nearest) > 24, "%v covers the tower spot %v", r, v)
+		}
+		for c in all_cells {
+			testing.expectf(t, !rl.CheckCollisionPointRec(cell_center(c), r), "%v covers the triangle %v", r, c)
+		}
+	}
+	// The buttons don't overlap each other.
+	for a, i in corner_rects() {
+		for b, j in corner_rects() {
+			if i < j {testing.expectf(t, !rl.CheckCollisionRecs(a, b), "%v overlaps %v", a, b)}
+		}
+	}
+}
+
+@(test)
+help_and_settings_pause_the_game :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	start_wave()
+	for _ in 0 ..< 120 {update(1.0 / 60)}
+	testing.expect(t, len(g.enemies) > 0)
+
+	tap(rect_center(help_button_rect()))
+	testing.expect_value(t, g.menu, Menu.Help)
+	time_then, pos_then := g.time, g.enemies[0].pos
+	for _ in 0 ..< 120 {update(1.0 / 60)}
+	testing.expect_value(t, g.time, time_then)
+	testing.expect_value(t, g.enemies[0].pos, pos_then)
+
+	// Taps inside the panel do nothing; outside, or on the X, close it.
+	tap(rect_center(menu_rect(.Help)))
+	testing.expect_value(t, g.menu, Menu.Help)
+	tap({5, SCREEN_H / 2})
+	testing.expect_value(t, g.menu, Menu.None)
+	update(1.0 / 60)
+	testing.expect(t, g.time > time_then, "closing help resumes the game")
+
+	// Settings holds the feedback button, which isn't on screen otherwise.
+	testing.expect(t, !feedback_shown())
+	tap(rect_center(settings_button_rect()))
+	testing.expect_value(t, g.menu, Menu.Settings)
+	testing.expect(t, paused_by_menu())
+	testing.expect(t, feedback_shown())
+	fr, mr := feedback_rect(), menu_rect(.Settings)
+	testing.expect(t, rl.CheckCollisionPointRec(rect_center(fr), mr), "feedback button is in the settings panel")
+	tap(rect_center(close_rect(.Settings)))
+	testing.expect_value(t, g.menu, Menu.None)
+	testing.expect(t, !feedback_shown())
+}
+
+@(test)
+tower_popup_upgrades_and_sells :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	testing.expect(t, build({5, -1}))
+	tap(vertex_pos({5, -1}))
+	testing.expect_value(t, g.selected, 0)
+
+	tap(rect_center(upgrade_rect()))
+	testing.expect_value(t, g.towers[0].level, 2)
+	testing.expect(t, g.selected == 0, "tapping the popup keeps the tower selected")
+
+	tap(rect_center(sell_rect()))
 	testing.expect_value(t, len(g.towers), 0)
+	testing.expect_value(t, g.selected, -1)
+
+	// Wherever the tower is, the popup stays on screen and off the tower.
+	testing.expect(t, build({0, 0}))
+	g.selected = 0
+	for compact_screen in ([]bool{false, true}) {
+		view.dpr = compact_screen ? 4 : 1
+		for v in all_verts {
+			g.towers[0].vert = v
+			r := popup_rect()
+			testing.expectf(t, r.x >= 0 && r.y >= 0 && r.x + r.width <= SCREEN_W && r.y + r.height <= SCREEN_H, "popup for %v is off screen", v)
+			p := vertex_pos(v)
+			nearest := Vec2{clamp(p.x, r.x, r.x + r.width), clamp(p.y, r.y, r.y + r.height)}
+			testing.expectf(t, rl.Vector2Distance(p, nearest) > 24, "popup covers its tower at %v", v)
+		}
+	}
+}
+
+@(test)
+game_over_shows_feedback :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	g.state = .Game_Over
+	testing.expect(t, feedback_shown())
+	testing.expect(t, rl.CheckCollisionPointRec(rect_center(feedback_rect()), {0, 0, SCREEN_W, SCREEN_H}))
 }
 
 @(test)
