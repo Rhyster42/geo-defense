@@ -2,84 +2,190 @@ package main
 
 import "core:fmt"
 import "core:math"
+import "core:math/linalg"
+import "core:slice"
 import rl "vendor:raylib"
 
+// The board is drawn tilted (see tilt in view.odin), so things that stand up
+// from it can hide what's behind them. The floor goes first, then the far
+// side of the outer wall, then everything standing on the board from the
+// back to the front, then the near side of the outer wall.
+
+// Heights off the floor, in board units. They're drawn as that many game
+// units up the screen.
+OUTER_WALL_H :: 16
+WALL_H :: 11
+TOWER_DECK :: 9 // top of a tower's platform
+TOWER_TOP :: 20 // top of its turret
+POST_H :: 14 // the base's corner posts
+GATE_H :: 26 // the posts either side of the entrance
+ENEMY_HOVER :: 8
+SHOT_H :: 15
+CANNON_ARC :: 40 // how much higher a cannon shell flies halfway along
+PARTICLE_H :: 12
+
+// The base is a block of three stepped tiers with an antenna on top: each
+// tier's radius, and the heights it runs between. Its lives count floats
+// above the antenna.
+BASE_TIERS :: [3][3]f32{{26, 0, 52}, {19, 52, 82}, {11, 82, 94}}
+BASE_ANTENNA :: 116
+BASE_LABEL_H :: 124
+BASE_LABEL_SIZE :: 22
+
 // Towers sit on triangle corners, and enemies pass about 31px from them when
-// crossing an edge, so shapes are kept to roughly an 18-20px radius.
+// crossing an edge, so shapes are kept to roughly an 18-20px radius: a
+// platform in the tower's shape, with a turret on top.
 draw_tower_shape :: proc(kind: Tower_Kind, pos: Vec2, rot: f32, alpha: f32, flash: f32) {
 	col := tower_color(kind)
-	rl.DrawCircleV(pos, 24, rl.Fade(col, 0.10 * alpha))
+	white := rl.Fade(rl.WHITE, alpha)
+	fill_floor_circle(pos, 24, rl.Fade(col, 0.10 * alpha))
 	switch kind {
 	case .Pulse:
-		r := 17 + flash * 16
-		rl.DrawPoly(pos, 3, r, rot, rl.Fade(col, 0.25 * alpha))
-		rl.DrawPolyLinesEx(pos, 3, r, rot, 3, rl.Fade(col, alpha))
-		rl.DrawCircleV(pos, 4, rl.Fade(rl.WHITE, alpha))
+		draw_prism(pos, 3, 18, -90, 0, TOWER_DECK, col, alpha)
+		// Points at its target, and swells as it fires.
+		draw_prism(pos, 3, 10 + flash * 24, rot, TOWER_DECK, TOWER_TOP - 4, col, alpha, 2)
+		rl.DrawCircleV(tilt(pos, TOWER_TOP - 4), 3.5, white)
 	case .Frost:
-		rl.DrawPoly(pos, 6, 18, rot, rl.Fade(col, 0.2 * alpha))
-		rl.DrawPolyLinesEx(pos, 6, 18, rot, 3, rl.Fade(col, alpha))
-		rl.DrawPolyLinesEx(pos, 3, 9, -rot * 2, 2, rl.Fade(col, alpha))
-		rl.DrawCircleV(pos, 3, rl.Fade(rl.WHITE, alpha))
+		draw_prism(pos, 6, 18, 0, 0, TOWER_DECK, col, alpha)
+		// A crystal spinning and bobbing above the platform.
+		lo := TOWER_DECK + 6 + 2 * math.sin(g.time * 3 + pos.x)
+		rl.DrawLineEx(tilt(pos, TOWER_DECK), tilt(pos, lo), 2, rl.Fade(col, 0.5 * alpha))
+		draw_prism(pos, 3, 9, -rot * 2, lo, lo + 7, col, alpha, 2)
+		rl.DrawCircleV(tilt(pos, lo + 7), 3, white)
 	case .Cannon:
-		rl.DrawPoly(pos, 4, 20, 45, rl.Fade(col, 0.25 * alpha))
-		rl.DrawPolyLinesEx(pos, 4, 20, 45, 3, rl.Fade(col, alpha))
+		draw_prism(pos, 4, 20, 45, 0, TOWER_DECK, col, alpha)
+		// The barrel kicks back when it fires. Pointing away from the
+		// viewer, the turret hides its root.
 		a := rot * math.RAD_PER_DEG
 		dir := Vec2{math.cos(a), math.sin(a)}
-		len := 21 - flash * 30
-		rl.DrawLineEx(pos, pos + dir * len, 7, rl.Fade(col, alpha))
-		rl.DrawCircleV(pos, 5, rl.Fade(rl.WHITE, alpha))
+		barrel_h := f32(TOWER_DECK + TOWER_TOP) / 2
+		root, tip := tilt(pos, barrel_h), tilt(pos + dir * (22 - flash * 30), barrel_h)
+		behind := dir.y < 0
+		if behind {line(root, tip, 7, rl.Fade(col, alpha))}
+		draw_prism(pos, 4, 10, rot + 45, TOWER_DECK, TOWER_TOP, col, alpha, 2)
+		if !behind {line(root, tip, 7, rl.Fade(col, alpha))}
+		rl.DrawCircleV(tilt(pos, TOWER_TOP), 4, white)
 	}
 }
 
 draw_range :: proc(pos: Vec2, r: f32, col: rl.Color) {
-	rl.DrawCircleV(pos, r, rl.Fade(col, 0.08))
-	rl.DrawCircleLines(i32(pos.x), i32(pos.y), r, rl.Fade(col, 0.6))
+	fill_floor_circle(pos, r, rl.Fade(col, 0.08))
+	floor_ring(pos, r, 1.5, rl.Fade(col, 0.6))
 }
 
+// A wall between two board positions: a glowing sheet standing on the floor.
 draw_wall :: proc(a, b: Vec2, col: rl.Color, alpha: f32) {
-	rl.DrawLineEx(a, b, 14, rl.Fade(col, 0.15 * alpha))
-	rl.DrawLineEx(a, b, 5, rl.Fade(col, alpha))
-	rl.DrawLineEx(a, b, 1.5, rl.Fade(rl.WHITE, 0.7 * alpha))
+	rl.DrawLineEx(tilt(a), tilt(b), 14, rl.Fade(col, 0.12 * alpha))
+	draw_sheet(a, b, 0, WALL_H, col, alpha, 4)
+	rl.DrawLineEx(tilt(a, WALL_H), tilt(b, WALL_H), 1.5, rl.Fade(rl.WHITE, 0.7 * alpha))
 }
 
-border_seg :: proc(a, b: [2]int) {
-	rl.DrawLineEx(vertex_pos(a), vertex_pos(b), 3, COL_PATH_EDGE)
+// How far short of a post a wall stops, so it meets the side of the tower
+// standing there instead of cutting through it.
+post_inset :: proc(v: [2]int) -> f32 {
+	if tower_at(v) >= 0 {return 16}
+	if is_base_corner(v) {return 5}
+	return 0
 }
 
-// Board edge, with a gap where the entrance is.
-draw_border :: proc() {
+// a and b moved towards each other by da and db.
+inset :: proc(a, b: Vec2, da, db: f32) -> (Vec2, Vec2) {
+	d := rl.Vector2Normalize(b - a)
+	return a + d * da, b - d * db
+}
+
+// Is this border edge on the near side of the board, with the board behind it?
+border_in_front :: proc(e: Portal) -> bool {
+	return cell_center(e.cell).y < (vertex_pos(e.a).y + vertex_pos(e.b).y) / 2
+}
+
+// One side of the outer wall: the far side (front = false) or the near side.
+// It has a gap for the entrance, with a post either side.
+draw_outer_wall :: proc(front: bool, gate_col: rl.Color, beat: f32) {
 	for e in border_edges {
-		if !is_entrance(e.a, e.b) {border_seg(e.a, e.b)}
+		if border_in_front(e) != front {continue}
+		if is_entrance(e.a, e.b) {
+			for v in ([2][2]int{e.a, e.b}) {
+				if tower_at(v) >= 0 {continue}
+				pos := vertex_pos(v)
+				fill_floor_circle(pos, 12, rl.Fade(gate_col, 0.12 + 0.1 * beat))
+				draw_prism(pos, 4, 7, 45, 0, GATE_H, gate_col)
+			}
+			continue
+		}
+		a, b := inset(vertex_pos(e.a), vertex_pos(e.b), post_inset(e.a), post_inset(e.b))
+		draw_sheet(a, b, 0, OUTER_WALL_H, COL_PATH_EDGE, 1, 3)
 	}
 }
 
+// The entrance's marks on the floor: its line, and an arrow pointing in.
 draw_entrance :: proc(col: rl.Color, beat: f32) {
 	p := g.entrance
-	rl.DrawLineEx(vertex_pos(p.a), vertex_pos(p.b), 3, rl.Fade(col, 0.35 + 0.3 * beat))
+	rl.DrawLineEx(tilt(vertex_pos(p.a)), tilt(vertex_pos(p.b)), 3, rl.Fade(col, 0.35 + 0.3 * beat))
 	out := portal_out(p)
 	pos := portal_mid(p) + out * 15
 	ang := math.atan2(-out.y, -out.x) * math.DEG_PER_RAD
-	rl.DrawPoly(pos, 3, 11 + 3 * beat, ang, rl.Fade(col, 0.3))
-	rl.DrawPolyLinesEx(pos, 3, 11 + 3 * beat, ang, 3, col)
+	draw_flat_poly(pos, 3, 11 + 3 * beat, ang, rl.Fade(col, 0.3), col, 3)
 }
 
-// The base, showing the lives it has left, with its six corner posts.
-draw_base :: proc(base_col: rl.Color, beat: f32) {
-	col := g.leak_flash > 0 ? rl.WHITE : base_col
+// The base's pad on the floor: the six triangles enemies are heading for.
+// Corners at 0, 60, 120... degrees line up with the ring of vertices.
+draw_base_pad :: proc(col: rl.Color, beat: f32) {
 	c := vertex_pos(g.base)
-	// Corners at 0, 60, 120... degrees line up with the ring of vertices.
-	rl.DrawPoly(c, 6, TRI - 8, 0, rl.Fade(col, 0.12 + 0.08 * beat + 2 * g.leak_flash))
-	rl.DrawPolyLinesEx(c, 6, TRI - 8, 0, 3, col)
-	rl.DrawPolyLinesEx(c, 6, 22, 0, 2, rl.Fade(col, 0.5))
-	size := i32(22)
-	text_center(fmt.ctprintf("%d", g.lives), i32(c.x), i32(c.y) - size / 2, size, COL_TEXT)
+	draw_flat_poly(c, 6, TRI - 8, 0, rl.Fade(col, 0.12 + 0.08 * beat + 2 * g.leak_flash), col, 3)
+}
 
-	// Corner posts: walls can start or end here without a tower.
-	for v in base_corners() {
-		pos := vertex_pos(v)
-		rl.DrawCircleV(pos, 10, rl.Fade(col, 0.15))
-		rl.DrawPoly(pos, 4, 6, 45, col)
+// The base itself: a skyscraper with lit windows, and the lives it has left
+// above it.
+draw_base :: proc(col: rl.Color, beat: f32) {
+	c := vertex_pos(g.base)
+	for tier, k in BASE_TIERS {
+		draw_prism(c, 6, tier[0], 0, tier[1], tier[2], col, 1, k == 0 ? 3 : 2.5)
+		draw_windows(c, tier[0], tier[1], tier[2], k, col)
 	}
+	roof := BASE_TIERS[len(BASE_TIERS) - 1][2]
+	line(tilt(c, roof), tilt(c, BASE_ANTENNA), 2, col)
+	rl.DrawCircleV(tilt(c, BASE_ANTENNA), 2.5 + 2 * beat, rl.ColorLerp(col, rl.WHITE, beat))
+
+	s := tilt(c, BASE_LABEL_H)
+	text_center(fmt.ctprintf("%d", g.lives), i32(s.x), i32(s.y) - BASE_LABEL_SIZE, BASE_LABEL_SIZE, COL_TEXT)
+}
+
+// The area the base and its label cover, in scene positions.
+base_rect :: proc(base: [2]int) -> rl.Rectangle {
+	c := vertex_pos(base)
+	r := BASE_TIERS[0][0] + 4
+	top := tilt(c, BASE_LABEL_H).y - BASE_LABEL_SIZE
+	bottom := tilt(c + {0, r}).y
+	return {c.x - r, top, 2 * r, bottom - top}
+}
+
+// Rows of windows across a tier's sides facing the viewer, a few of them
+// going dark now and then.
+draw_windows :: proc(c: Vec2, r, h0, h1: f32, tier: int, col: rl.Color) {
+	lit := rl.Fade(rl.ColorLerp(col, rl.WHITE, 0.55), 0.85)
+	floor := board_poly(c, 6, r, 0)
+	// Three windows across each side.
+	spans := [3][2]f32{{0.15, 0.32}, {0.42, 0.58}, {0.68, 0.85}}
+	for i in 0 ..< 6 {
+		if front, _ := side_faces_viewer(floor, c, i); !front {continue}
+		a, b := floor.pts[i], floor.pts[(i + 1) % 6]
+		row := 0
+		for h := h0 + 6; h < h1 - 3; h += 8 {
+			for sp, k in spans {
+				seed := f32(tier * 97 + i * 31 + row * 7 + k * 3)
+				if math.sin(g.time * 0.6 + seed * 1.37) < -0.6 {continue}
+				line(tilt(linalg.lerp(a, b, sp[0]), h), tilt(linalg.lerp(a, b, sp[1]), h), 2, lit)
+			}
+			row += 1
+		}
+	}
+}
+
+// A corner of the base, which walls can start or end at without a tower.
+draw_post :: proc(pos: Vec2, col: rl.Color) {
+	fill_floor_circle(pos, 10, rl.Fade(col, 0.15))
+	draw_prism(pos, 4, 6, 45, 0, POST_H, col, 1, 2)
 }
 
 // Chevrons flowing along the route enemies will take.
@@ -98,7 +204,7 @@ draw_route_chevrons :: proc() {
 		dir := (b - a) / l
 		ang := math.atan2(dir.y, dir.x) * math.DEG_PER_RAD
 		for s < acc + l {
-			rl.DrawPolyLinesEx(a + dir * (s - acc), 3, 7, ang, 2, rl.Fade(COL_PATH_EDGE, 0.6))
+			outline_poly(tilt_poly(board_poly(a + dir * (s - acc), 3, 7, ang), 0), 2, rl.Fade(COL_PATH_EDGE, 0.6))
 			s += 64
 		}
 		acc += l
@@ -115,11 +221,11 @@ fill_triangle :: proc(a, b, c: Vec2, col: rl.Color) {
 	}
 }
 
-draw_board :: proc() {
-	beat := (math.sin(g.time * 4) + 1) * 0.5
+// Everything lying flat on the board.
+draw_floor :: proc(beat: f32, base_col: rl.Color, gate_col: rl.Color) {
 	for c in all_cells {
 		vs := cell_verts(c)
-		a, b, d := vertex_pos(vs[0]), vertex_pos(vs[1]), vertex_pos(vs[2])
+		a, b, d := tilt(vertex_pos(vs[0])), tilt(vertex_pos(vs[1])), tilt(vertex_pos(vs[2]))
 		if is_route(c) {
 			fill_triangle(a, b, d, COL_PATH)
 			rl.DrawTriangleLines(a, b, d, rl.Fade(COL_PATH_EDGE, 0.25 + 0.2 * beat))
@@ -127,41 +233,94 @@ draw_board :: proc() {
 			rl.DrawTriangleLines(a, b, d, COL_GRID)
 		}
 	}
-	draw_border()
 	// Corners towers can go on.
 	for v in all_verts {
-		rl.DrawCircleV(vertex_pos(v), 2.5, COL_SOCKET)
+		rl.DrawCircleV(tilt(vertex_pos(v)), 2.5, COL_SOCKET)
 	}
 	draw_route_chevrons()
-
-	// With no route the markers blink red/white until the player opens a path.
-	blink := !route_ok && math.mod(g.time, 0.6) < 0.3
-	draw_entrance(blink ? COL_RED : COL_SPAWN, beat)
-	draw_base(blink ? rl.WHITE : COL_RED, beat)
+	draw_entrance(gate_col, beat)
+	draw_base_pad(base_col, beat)
 }
 
+// How high a shot is: fired from the turrets, and for cannon shells, lobbed
+// up and down again on the way to the target.
+projectile_height :: proc(p: Projectile) -> f32 {
+	t := f32(1)
+	if target := find_enemy(p.target_id); target != nil {
+		done, left := rl.Vector2Distance(p.start, p.pos), rl.Vector2Distance(p.pos, target.pos)
+		if done + left > 0 {t = done / (done + left)}
+	}
+	return SHOT_H + p.arc * 4 * t * (1 - t)
+}
+
+draw_projectile :: proc(p: Projectile) {
+	r := p.splash > 0 ? f32(6) : f32(4)
+	s := tilt(p.pos, projectile_height(p))
+	draw_shadow(p.pos, r, 0.6)
+	rl.DrawCircleV(s, r * 2, rl.Fade(p.color, 0.2))
+	rl.DrawCircleV(s, r, p.color)
+}
+
+// Enemies hover over the floor, bobbing, with a shadow under them.
 draw_enemy :: proc(e: Enemy) {
 	col := enemy_color(e.kind)
-	sides := enemy_sides(e.kind)
 	if e.slow < 1 {col = {120, 190, 255, 255}}
-	rl.DrawCircleV(e.pos, e.radius * 1.7, rl.Fade(col, 0.12))
-	rl.DrawPoly(e.pos, sides, e.radius, e.rot, rl.Fade(col, 0.35))
-	rl.DrawPolyLinesEx(e.pos, sides, e.radius, e.rot, 3, col)
+	h0 := ENEMY_HOVER + 2 * math.sin(g.time * 5 + f32(e.id))
+	h1 := h0 + e.radius * 0.9
+	draw_shadow(e.pos, e.radius * 0.9)
+	fill_floor_circle(e.pos, e.radius * 1.7, rl.Fade(col, 0.10))
+	draw_prism(e.pos, int(enemy_sides(e.kind)), e.radius, e.rot, h0, h1, col)
 	if e.hp < e.max_hp {
 		w := f32(28)
-		x := e.pos.x - w / 2
-		y := e.pos.y - e.radius - 10
+		top := tilt(e.pos, h1)
+		x := top.x - w / 2
+		y := top.y - e.radius * TILT - 10
 		rl.DrawRectangleRec({x, y, w, 4}, {0, 0, 0, 180})
 		rl.DrawRectangleRec({x, y, w * max(0, e.hp) / e.max_hp, 4}, col)
 	}
 }
 
+// Something standing on the board, to be drawn in order from the back.
+Thing_Kind :: enum {
+	Tower,
+	Enemy,
+	Shot,
+	Wall,
+	Post,
+	Base,
+}
+
+Thing :: struct {
+	depth: f32, // how far down the board it stands; bigger is nearer
+	kind:  Thing_Kind,
+	i:     int, // into g.towers, g.enemies or g.projectiles
+	a, b:  Vec2, // a piece of wall's ends, or a post's position
+	col:   rl.Color,
+}
+
 draw_world :: proc() {
-	draw_board()
+	beat := (math.sin(g.time * 4) + 1) * 0.5
+	// With no route the markers blink red/white until the player opens a path.
+	blink := !route_ok && math.mod(g.time, 0.6) < 0.3
+	gate_col := blink ? COL_RED : COL_SPAWN
+	base_col := blink ? rl.WHITE : COL_RED
+	if g.leak_flash > 0 {base_col = rl.WHITE}
+
+	draw_floor(beat, base_col, gate_col)
+	draw_outer_wall(false, gate_col, beat)
 
 	p := board_pointer_pos()
 	// A finger only points at something while it's touching.
 	pointing := on_board(pointer_pos()) && (!view.touch || pointer.down)
+
+	if g.selected >= 0 {
+		t := g.towers[g.selected]
+		pos := vertex_pos(t.vert)
+		draw_range(pos, tower_stats(t.kind, t.level).range, tower_color(t.kind))
+		floor_ring(pos, 28, 2, rl.WHITE)
+	}
+
+	things := make([dynamic]Thing, context.temp_allocator)
 
 	hover := -1
 	if pointing && !view.touch && g.state == .Playing && !g.wave_active && !g.placing && !g.dragging {
@@ -175,48 +334,75 @@ draw_world :: proc() {
 		} else if i == hover {
 			col = rl.WHITE
 		}
-		draw_wall(vertex_pos(w.a), vertex_pos(w.b), col, 1)
+		// A piece per triangle edge, so each is drawn in its own place
+		// among the things around it.
+		step, n, _ := line_steps(w.a, w.b)
+		for k in 0 ..< n {
+			va, vb := w.a + step * k, w.a + step * (k + 1)
+			a, b := inset(vertex_pos(va), vertex_pos(vb), k == 0 ? post_inset(va) : 0, k == n - 1 ? post_inset(vb) : 0)
+			append(&things, Thing{depth = (a.y + b.y) / 2, kind = .Wall, a = a, b = b, col = col})
+		}
+	}
+	for t, i in g.towers {
+		append(&things, Thing{depth = vertex_pos(t.vert).y, kind = .Tower, i = i})
+	}
+	for e, i in g.enemies {
+		append(&things, Thing{depth = e.pos.y, kind = .Enemy, i = i})
+	}
+	for s, i in g.projectiles {
+		append(&things, Thing{depth = s.pos.y, kind = .Shot, i = i})
+	}
+	append(&things, Thing{depth = vertex_pos(g.base).y, kind = .Base})
+	for v in base_corners() {
+		if tower_at(v) >= 0 {continue}
+		pos := vertex_pos(v)
+		append(&things, Thing{depth = pos.y, kind = .Post, a = pos})
+	}
+
+	slice.stable_sort_by(things[:], proc(a, b: Thing) -> bool {return a.depth < b.depth})
+	for th in things {
+		switch th.kind {
+		case .Tower:
+			t := g.towers[th.i]
+			pos := vertex_pos(t.vert)
+			draw_tower_shape(t.kind, pos, t.rot, 1, t.flash)
+			// Upgrade pips on the floor in front of it.
+			for l in 0 ..< t.level {
+				s := tilt(pos + {-8 + f32(l) * 8, 27})
+				rl.DrawRectangleRec({s.x - 3, s.y - 1.5, 6, 3}, tower_color(t.kind))
+			}
+		case .Enemy:
+			draw_enemy(g.enemies[th.i])
+		case .Shot:
+			draw_projectile(g.projectiles[th.i])
+		case .Wall:
+			draw_wall(th.a, th.b, th.col, 1)
+		case .Post:
+			draw_post(th.a, base_col)
+		case .Base:
+			draw_base(base_col, beat)
+		}
+	}
+
+	draw_outer_wall(true, gate_col, beat)
+
+	for pt in g.particles {
+		a := pt.life / pt.max_life
+		s := pt.size * a
+		pos := tilt(pt.pos, PARTICLE_H)
+		rl.DrawRectanglePro({pos.x, pos.y, s, s}, {s / 2, s / 2}, pt.rot, rl.Fade(pt.color, a))
 	}
 
 	// Wall being dragged out from a tower.
 	if g.dragging && pointing {
-		from := vertex_pos(g.drag_from)
 		if v, _ := vertex_near(p); v != g.drag_from {
 			if can_make_wall(g.drag_from, v) {
-				draw_wall(from, vertex_pos(v), COL_WALL, 0.5)
+				a, b := inset(vertex_pos(g.drag_from), vertex_pos(v), post_inset(g.drag_from), post_inset(v))
+				draw_wall(a, b, COL_WALL, 0.5)
 			} else {
-				rl.DrawLineEx(from, p, 2, rl.Fade(COL_DIM, 0.6))
+				rl.DrawLineEx(tilt(vertex_pos(g.drag_from)), tilt(p), 2, rl.Fade(COL_DIM, 0.6))
 			}
 		}
-	}
-
-	if g.selected >= 0 {
-		t := g.towers[g.selected]
-		pos := vertex_pos(t.vert)
-		draw_range(pos, tower_stats(t.kind, t.level).range, tower_color(t.kind))
-		rl.DrawRectangleLinesEx({pos.x - 26, pos.y - 26, 52, 52}, 2, rl.WHITE)
-	}
-
-	for t in g.towers {
-		pos := vertex_pos(t.vert)
-		draw_tower_shape(t.kind, pos, t.rot, 1, t.flash)
-		for l in 0 ..< t.level {
-			rl.DrawRectangleRec({pos.x - 11 + f32(l) * 8, pos.y + 20, 6, 3}, tower_color(t.kind))
-		}
-	}
-
-	for e in g.enemies {draw_enemy(e)}
-
-	for p in g.projectiles {
-		r := p.splash > 0 ? f32(6) : f32(4)
-		rl.DrawCircleV(p.pos, r * 2, rl.Fade(p.color, 0.2))
-		rl.DrawCircleV(p.pos, r, p.color)
-	}
-
-	for p in g.particles {
-		a := p.life / p.max_life
-		s := p.size * a
-		rl.DrawRectanglePro({p.pos.x, p.pos.y, s, s}, {s / 2, s / 2}, p.rot, rl.Fade(p.color, a))
 	}
 
 	// Placement preview, under the pointer or the finger dragging it.
@@ -227,8 +413,6 @@ draw_world :: proc() {
 		st := tower_stats(g.place_kind, 1)
 		draw_range(pos, st.range, valid ? tower_color(g.place_kind) : COL_RED)
 		draw_tower_shape(g.place_kind, pos, g.time * 60, valid ? 0.6 : 0.3, 0)
-		if !valid {
-			rl.DrawRectangleLinesEx({pos.x - 26, pos.y - 26, 52, 52}, 2, COL_RED)
-		}
+		if !valid {floor_ring(pos, 28, 2, COL_RED)}
 	}
 }

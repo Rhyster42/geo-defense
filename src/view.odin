@@ -7,15 +7,20 @@ import rl "vendor:raylib"
 // window or screen size it's drawn scaled to fit and centred, with bars over
 // the leftover space; the pointer is mapped back the same way.
 //
-// Inside that area the board can also be zoomed in and moved around (see
-// Board_View), so towers are easier to place on small phones. The buttons and
-// menus stay where they are. So there are three kinds of position:
+// The board is drawn tilted away from the viewer, as if seen from a little
+// in front of it: squashed top to bottom, with heights drawn as a lift up
+// the screen (see tilt). Inside the game area it can also be zoomed in and
+// moved around (see Board_View), so towers are easier to place on small
+// phones. The buttons and menus stay where they are. So there are four kinds
+// of position:
 //
 //	screen  pixels on the actual screen (the pointer)
 //	game    SCREEN_W x SCREEN_H units; where the buttons are (layout.odin)
-//	board   game units before zooming; where towers and walls are (map.odin)
+//	scene   game units before zooming; the tilted picture of the board
+//	board   the board seen straight down; where towers and walls are (map.odin)
 //
-// Unzoomed, board and game positions are the same.
+// Unzoomed, scene and game positions are the same. All the game logic works
+// in board positions; only drawing and the pointer go through the tilt.
 
 View :: struct {
 	scale:  f32, // screen pixels per game unit
@@ -70,11 +75,30 @@ board_pointer_pos :: proc() -> Vec2 {
 	return game_to_board(pointer_pos())
 }
 
+// How much the tilt squashes the board top to bottom. Less would look more
+// tilted but bring rows of tower spots closer together on screen; at 0.8
+// neighbouring spots are still about 60px apart.
+TILT :: 0.8
+// Where the middle of the board's floor is drawn. A little below the middle
+// of the game area, since tall things (the base, the outer wall) rise above
+// the floor.
+SCENE_CY :: BOARD_CY + 20
+
+// Board position p, raised h board units off the floor, to where it's drawn.
+tilt :: proc(p: Vec2, h: f32 = 0) -> Vec2 {
+	return {p.x, SCENE_CY + (p.y - BOARD_CY) * TILT - h}
+}
+
+// The point on the board's floor drawn at scene position s.
+untilt :: proc(s: Vec2) -> Vec2 {
+	return {s.x, BOARD_CY + (s.y - SCENE_CY) / TILT}
+}
+
 // How far the board is zoomed in. Pinching, or the mouse wheel, zooms around
 // the fingers or the mouse; two fingers, or dragging empty board, move it.
 Board_View :: struct {
 	zoom:   f32, // 1 shows the whole board
-	center: Vec2, // board position in the middle of the game area
+	center: Vec2, // scene position in the middle of the game area
 }
 
 GAME_MID :: Vec2{SCREEN_W / 2, SCREEN_H / 2}
@@ -87,22 +111,32 @@ board_view := Board_View {
 	center = GAME_MID,
 }
 
-game_to_board :: proc(p: Vec2) -> Vec2 {
+game_to_scene :: proc(p: Vec2) -> Vec2 {
 	return (p - GAME_MID) / board_view.zoom + board_view.center
 }
 
-board_to_game :: proc(p: Vec2) -> Vec2 {
+scene_to_game :: proc(p: Vec2) -> Vec2 {
 	return (p - board_view.center) * board_view.zoom + GAME_MID
 }
 
-// For drawing the board.
+// The point on the board's floor under game position p.
+game_to_board :: proc(p: Vec2) -> Vec2 {
+	return untilt(game_to_scene(p))
+}
+
+// Where a point on the board's floor is in the game area.
+board_to_game :: proc(p: Vec2) -> Vec2 {
+	return scene_to_game(tilt(p))
+}
+
+// For drawing the board, once tilted into scene positions.
 board_camera :: proc() -> rl.Camera2D {
 	return {offset = view.offset + GAME_MID * view.scale, target = board_view.center, zoom = view.scale * board_view.zoom}
 }
 
 // Zooms by `factor`, keeping the board under `anchor` (game units) in place.
 zoom_board :: proc(factor: f32, anchor: Vec2) {
-	at := game_to_board(anchor)
+	at := game_to_scene(anchor)
 	board_view.zoom = clamp(board_view.zoom * factor, 1, MAX_ZOOM)
 	board_view.center = at - (anchor - GAME_MID) / board_view.zoom
 	clamp_board_view()
@@ -114,7 +148,7 @@ pan_board :: proc(delta: Vec2) {
 	clamp_board_view()
 }
 
-// Keeps the game area covered by the board's area, so it can't be dragged
+// Keeps the game area covered by the scene's area, so it can't be dragged
 // off screen. Fully zoomed out, that leaves it centred.
 clamp_board_view :: proc() {
 	half := GAME_MID / board_view.zoom

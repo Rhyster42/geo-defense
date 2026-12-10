@@ -4,6 +4,10 @@ import rl "vendor:raylib"
 
 Projectile :: struct {
 	pos:       Vec2,
+	// Only for drawing: where it was fired from, and how high it arcs on the
+	// way (see projectile_height).
+	start:     Vec2,
+	arc:       f32,
 	target_id: int,
 	dmg:       f32,
 	splash:    f32,

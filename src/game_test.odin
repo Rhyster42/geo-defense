@@ -92,6 +92,12 @@ tap :: proc(p: Vec2) {
 	drag(p, p)
 }
 
+// Where vertex v is in the game area, to tap on. The board is drawn tilted,
+// so this isn't its board position.
+spot :: proc(v: [2]int) -> Vec2 {
+	return board_to_game(vertex_pos(v))
+}
+
 rect_center :: proc(r: rl.Rectangle) -> Vec2 {
 	return {r.x + r.width / 2, r.y + r.height / 2}
 }
@@ -594,11 +600,11 @@ drag_from_an_empty_base_corner_builds_a_wall :: proc(t: ^testing.T) {
 	defer teardown()
 
 	testing.expect(t, build({0, -1}))
-	drag(vertex_pos({0, 2}), vertex_pos({0, -1}))
+	drag(spot({0, 2}), spot({0, -1}))
 	testing.expect(t, wall_index({0, -1}, {0, 2}) >= 0)
 
 	// Tapping an empty corner selects nothing.
-	tap(vertex_pos({-2, 3}))
+	tap(spot({-2, 3}))
 	testing.expect_value(t, g.selected, -1)
 	testing.expect(t, g.wall_sel == nil)
 }
@@ -802,7 +808,7 @@ drag_from_shop_builds_where_released :: proc(t: ^testing.T) {
 
 	money := g.money
 	open_shop(t)
-	drag(shop_center(.Frost), vertex_pos({1, -2}) + {6, -5}) // near enough to snap
+	drag(shop_center(.Frost), spot({1, -2}) + {6, -5}) // near enough to snap
 	testing.expect_value(t, len(g.towers), 1)
 	testing.expect_value(t, g.towers[0].kind, Tower_Kind.Frost)
 	testing.expect_value(t, g.towers[0].vert, [2]int{1, -2})
@@ -821,15 +827,15 @@ tap_shop_then_board_builds :: proc(t: ^testing.T) {
 	testing.expect(t, g.placing, "tapping a tower gets ready to place it")
 	testing.expect_value(t, g.menu, Menu.None)
 	testing.expect_value(t, len(g.towers), 0)
-	tap(vertex_pos({2, -3}))
+	tap(spot({2, -3}))
 	testing.expect_value(t, tower_at({2, -3}), 0)
 	testing.expect(t, !g.placing)
 
 	// Shift (desktop) keeps placing the same tower.
 	open_shop(t)
 	tap(shop_center(.Pulse))
-	pointer_pressed(vertex_pos({3, -3}))
-	pointer_released(vertex_pos({3, -3}), keep_placing = true)
+	pointer_pressed(spot({3, -3}))
+	pointer_released(spot({3, -3}), keep_placing = true)
 	testing.expect(t, tower_at({3, -3}) >= 0)
 	testing.expect(t, g.placing)
 }
@@ -848,7 +854,7 @@ placing_cancels :: proc(t: ^testing.T) {
 
 	// Tapping outside the list closes it without doing anything else.
 	open_shop(t)
-	tap(vertex_pos({0, 0}))
+	tap(spot({0, 0}))
 	testing.expect_value(t, g.menu, Menu.None)
 	testing.expect(t, !g.placing)
 	testing.expect_value(t, len(g.towers), 0)
@@ -868,7 +874,7 @@ placing_cancels :: proc(t: ^testing.T) {
 	// A spot that can't be built on keeps placing, to try somewhere else.
 	testing.expect(t, build({-3, -1}))
 	open_shop(t)
-	drag(shop_center(.Pulse), vertex_pos({-3, -1}))
+	drag(shop_center(.Pulse), spot({-3, -1}))
 	testing.expect_value(t, len(g.towers), 1)
 	testing.expect(t, g.placing)
 }
@@ -905,12 +911,20 @@ corner_ui_stays_clear_of_the_board :: proc(t: ^testing.T) {
 		// No tower spot close enough for a tower to sit under it, and no
 		// triangle under it.
 		for v in all_verts {
-			p := vertex_pos(v)
-			nearest := Vec2{clamp(p.x, r.x, r.x + r.width), clamp(p.y, r.y, r.y + r.height)}
-			testing.expectf(t, rl.Vector2Distance(p, nearest) > 24, "%v covers the tower spot %v", r, v)
+			// Its floor, and the top of a tower standing there.
+			for h in ([]f32{0, TOWER_TOP}) {
+				p := tilt(vertex_pos(v), h)
+				nearest := Vec2{clamp(p.x, r.x, r.x + r.width), clamp(p.y, r.y, r.y + r.height)}
+				testing.expectf(t, rl.Vector2Distance(p, nearest) > 24, "%v covers the tower spot %v", r, v)
+			}
 		}
 		for c in all_cells {
-			testing.expectf(t, !rl.CheckCollisionPointRec(cell_center(c), r), "%v covers the triangle %v", r, c)
+			testing.expectf(t, !rl.CheckCollisionPointRec(tilt(cell_center(c)), r), "%v covers the triangle %v", r, c)
+		}
+		// Nor the base, wherever it is.
+		for v in all_verts {
+			if border_dist(v) < 2 {continue}
+			testing.expectf(t, !rl.CheckCollisionRecs(base_rect(v), r), "%v covers the base at %v", r, v)
 		}
 	}
 	// The buttons don't overlap each other.
@@ -964,7 +978,7 @@ tower_popup_upgrades_and_sells :: proc(t: ^testing.T) {
 	defer teardown()
 
 	testing.expect(t, build({5, -1}))
-	tap(vertex_pos({5, -1}))
+	tap(spot({5, -1}))
 	testing.expect_value(t, g.selected, 0)
 
 	tap(rect_center(upgrade_rect()))
@@ -984,7 +998,7 @@ tower_popup_upgrades_and_sells :: proc(t: ^testing.T) {
 			g.towers[0].vert = v
 			r := popup_rect()
 			testing.expectf(t, r.x >= 0 && r.y >= 0 && r.x + r.width <= SCREEN_W && r.y + r.height <= SCREEN_H, "popup for %v is off screen", v)
-			p := vertex_pos(v)
+			p := spot(v)
 			nearest := Vec2{clamp(p.x, r.x, r.x + r.width), clamp(p.y, r.y, r.y + r.height)}
 			testing.expectf(t, rl.Vector2Distance(p, nearest) > 24, "popup covers its tower at %v", v)
 		}
@@ -1009,16 +1023,16 @@ walls_need_two_taps_to_remove :: proc(t: ^testing.T) {
 	a, b := [2]int{-2, -3}, [2]int{1, -3}
 	testing.expect(t, build(a))
 	testing.expect(t, build(b))
-	drag(vertex_pos(a), vertex_pos(b))
+	drag(spot(a), spot(b))
 	testing.expect_value(t, len(g.walls), 1)
 
-	mid := (vertex_pos(a) + vertex_pos(b)) / 2
+	mid := (spot(a) + spot(b)) / 2
 	tap(mid)
 	testing.expect_value(t, len(g.walls), 1)
 	testing.expect(t, is_wall_selected(g.walls[0]), "first tap picks the wall")
 
 	// Tapping somewhere else drops the pick.
-	tap(vertex_pos({-4, 0}))
+	tap(spot({-4, 0}))
 	testing.expect(t, g.wall_sel == nil)
 	tap(mid)
 	tap(mid + {3, 0}) // fingers don't land twice in the same spot
@@ -1052,9 +1066,9 @@ expect_near :: proc(t: ^testing.T, got, want: Vec2, loc := #caller_location) {
 zoom_keeps_the_board_under_the_fingers :: proc(t: ^testing.T) {
 	defer reset_board_view()
 
-	// Unzoomed, board and game positions are the same.
+	// Unzoomed, scene and game positions are the same.
 	p := Vec2{300, 200}
-	expect_near(t, game_to_board(p), p)
+	expect_near(t, game_to_scene(p), p)
 
 	under := game_to_board(p)
 	zoom_board(2, p)
@@ -1076,7 +1090,42 @@ zoom_keeps_the_board_under_the_fingers :: proc(t: ^testing.T) {
 	pan_board({100, 50})
 	expect_near(t, board_view.center, GAME_MID - {50, 25})
 	pan_board({100_000, -100_000})
-	expect_near(t, game_to_board({0, SCREEN_H}), {0, SCREEN_H})
+	expect_near(t, game_to_scene({0, SCREEN_H}), {0, SCREEN_H})
+}
+
+@(test)
+tilted_board_fits_and_stays_tappable :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	// Tilting and untilting the floor gets back to the same place.
+	for v in all_verts {
+		p := vertex_pos(v)
+		expect_near(t, untilt(tilt(p)), p)
+		expect_near(t, game_to_board(spot(v)), p)
+	}
+
+	// The board, its outer wall and the base all fit on screen, wherever the
+	// base is, with room for a tower on the bottom row.
+	for v in all_verts {
+		top := tilt(vertex_pos(v), OUTER_WALL_H)
+		bottom := tilt(vertex_pos(v) + {0, 24})
+		testing.expectf(t, top.y > 0 && bottom.y < SCREEN_H, "%v is off screen", v)
+		if border_dist(v) < 2 {continue}
+		r := base_rect(v)
+		testing.expectf(t, r.y > 0 && r.y + r.height < SCREEN_H, "base at %v is off screen", v)
+	}
+
+	// Squashing brings rows closer on screen, but neighbouring tower spots
+	// are still a fingertip apart, and twice as far as a touch reaches.
+	for v in all_verts {
+		for d in HEX_DIRS {
+			if !in_verts(v + d) {continue}
+			gap := rl.Vector2Distance(spot(v), spot(v + d))
+			testing.expectf(t, gap > 59, "%v and %v are only %v apart on screen", v, v + d, gap)
+			testing.expect(t, gap > 2 * TILT * TOWER_HIT_TOUCH)
+		}
+	}
 }
 
 @(test)
@@ -1086,7 +1135,7 @@ zoomed_in_taps_land_where_they_look :: proc(t: ^testing.T) {
 
 	zoom_board(2.5, {900, 500})
 	v := [2]int{3, 1}
-	on_screen := board_to_game(vertex_pos(v))
+	on_screen := spot(v)
 	testing.expect(t, on_board(on_screen), "the spot is still in view")
 	// Slightly off the spot on screen still snaps to it.
 	open_shop(t)
@@ -1115,7 +1164,7 @@ pinch_cancels_a_press :: proc(t: ^testing.T) {
 	a, b := [2]int{-2, -3}, [2]int{1, -3}
 	testing.expect(t, build(a))
 	testing.expect(t, build(b))
-	pointer_pressed(vertex_pos(a))
+	pointer_pressed(spot(a))
 	testing.expect(t, g.dragging)
 	pointer_cancelled()
 	testing.expect(t, !g.dragging)
@@ -1127,14 +1176,14 @@ pinch_cancels_a_press :: proc(t: ^testing.T) {
 	pointer_pressed(shop_center(.Frost))
 	pointer_cancelled()
 	testing.expect(t, g.placing)
-	tap(vertex_pos({3, 0}))
+	tap(spot({3, 0}))
 	testing.expect(t, tower_at({3, 0}) >= 0)
 
 	// Empty board moves when dragged; towers and walls don't.
-	pointer_pressed(vertex_pos({-4, 1}))
+	pointer_pressed(spot({-4, 1}))
 	testing.expect_value(t, g.press, Press.Pan)
-	pointer_released(vertex_pos({-4, 1}))
-	pointer_pressed(vertex_pos(a))
+	pointer_released(spot({-4, 1}))
+	pointer_pressed(spot(a))
 	testing.expect(t, g.press != .Pan)
 }
 
@@ -1146,10 +1195,10 @@ game_over_tap_restarts_after_a_moment :: proc(t: ^testing.T) {
 	g.lives = 1
 	start_wave()
 	for g.state == .Playing {update(1.0 / 60)}
-	tap(vertex_pos({-4, 0}))
+	tap(spot({-4, 0}))
 	testing.expect(t, g.state == .Game_Over, "a tap right at the end is ignored")
 	for _ in 0 ..< 70 {update(1.0 / 60)}
-	tap(vertex_pos({-4, 0}))
+	tap(spot({-4, 0}))
 	testing.expect(t, g.state == .Playing)
 	testing.expect_value(t, g.wave, 0)
 }

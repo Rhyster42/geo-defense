@@ -129,15 +129,20 @@ update_towers :: proc(dt: f32) {
 			t.cooldown = st.rate
 			t.flash = 0.12
 			dir := rl.Vector2Normalize(d)
+			muzzle := pos + dir * 18
 			p := Projectile{
-				pos = pos + dir * 18,
+				pos = muzzle,
+				start = muzzle,
 				target_id = best.id,
 				dmg = st.dmg,
 				splash = st.splash,
 				speed = 420,
 				color = tower_color(t.kind),
 			}
-			if t.kind == .Cannon {p.speed = 300}
+			if t.kind == .Cannon {
+				p.speed = 300
+				p.arc = CANNON_ARC
+			}
 			append(&g.projectiles, p)
 		}
 	}
