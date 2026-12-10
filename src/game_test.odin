@@ -11,6 +11,7 @@ package main
 
 import "core:math/rand"
 import "core:slice"
+import "core:strings"
 import "core:testing"
 import "core:time"
 import rl "vendor:raylib"
@@ -696,4 +697,21 @@ game_over_tap_restarts_after_a_moment :: proc(t: ^testing.T) {
 	tap(vertex_pos({5, 5}))
 	testing.expect(t, g.state == .Playing)
 	testing.expect_value(t, g.wave, 0)
+}
+
+// --- Feedback ---------------------------------------------------------------
+
+@(test)
+feedback_link_gets_version_and_device :: proc(t: ^testing.T) {
+	template := "https://docs.google.com/forms/d/e/ID/viewform?usp=pp_url&entry.1=GAME_VERSION&entry.2=GAME_DEVICE"
+	url := fill_feedback_url(template, "ec72f51-dirty", "iPhone | 844x390@3 | touch", context.temp_allocator)
+	testing.expect_value(
+		t,
+		url,
+		"https://docs.google.com/forms/d/e/ID/viewform?usp=pp_url&entry.1=ec72f51-dirty&entry.2=iPhone%20%7C%20844x390%403%20%7C%20touch",
+	)
+
+	// The web build leaves the device for the page to fill in.
+	later := fill_feedback_url(template, "ec72f51", "GAME_DEVICE", context.temp_allocator)
+	testing.expect(t, strings.contains(later, "entry.2=GAME_DEVICE"))
 }

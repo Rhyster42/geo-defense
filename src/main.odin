@@ -24,6 +24,7 @@ game_init :: proc() {
 	}
 
 	reset_game()
+	init_feedback()
 }
 
 game_frame :: proc() {
@@ -32,6 +33,7 @@ game_frame :: proc() {
 	dt := min(rl.GetFrameTime(), 0.05)
 	// The game waits while the phone is upright.
 	paused := needs_rotate()
+	platform_show_feedback_button(feedback_enabled() && !paused)
 	if !paused {
 		handle_input()
 		update(dt * g.speed)

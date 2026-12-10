@@ -164,8 +164,12 @@ draw_panel :: proc() {
 	draw_button(br, start_col, can_start, can_start && hot(br))
 	button_label(br, start_label, fs(22, 26), can_start ? COL_TEXT : COL_DIM)
 
-	// Small screens rely on the status line in the HUD instead.
-	if compact() {return}
+	draw_feedback_button()
+	draw_version()
+
+	// Help fills the space under the shop when no tower is selected. Small
+	// screens rely on the status line in the HUD instead.
+	if compact() || g.selected >= 0 {return}
 	mouse_help := [?]cstring {
 		"Drag tower to tower: wall",
 		"Click a wall twice: remove it",
@@ -180,9 +184,8 @@ draw_panel :: proc() {
 		"Tap a tower: upgrade / sell",
 	}
 	help := view.touch ? touch_help[:] : mouse_help[:]
-	bottom := i32(br.y) - 14
 	for line, i in help {
-		text(line, FIELD_W + 16, bottom - i32(20 * (len(help) - i)), 14, COL_DIM)
+		text(line, FIELD_W + 16, i32(HUD_H + 310 + 20 * i), 14, COL_DIM)
 	}
 }
 
@@ -195,4 +198,6 @@ draw_game_over :: proc() {
 		again: cstring = view.touch ? "Tap to play again" : "Click or press R to play again"
 		text_center(again, cx, 400, fs(22, 30), COL_DIM)
 	}
+	// Above the overlay: the end of a game is a good moment to ask.
+	draw_feedback_button()
 }

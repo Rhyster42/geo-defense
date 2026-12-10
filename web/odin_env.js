@@ -41,4 +41,14 @@ addToLibrary({
 		return events;
 	},
 	web_touch_input: () => (Module.pointer.touch ? 1 : 0),
+
+	// The feedback form link and where its button is (CSS pixels); the page
+	// opens the form when the button is tapped (web/index.html).
+	web_set_feedback_url__deps: ["$UTF8ToString"],
+	web_set_feedback_url: (ptr) => {
+		Module.feedback.url = UTF8ToString(ptr);
+	},
+	web_set_feedback_rect: (x, y, w, h) => {
+		Object.assign(Module.feedback.rect, { x, y, w, h });
+	},
 });

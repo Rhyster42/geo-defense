@@ -44,3 +44,13 @@ COL_TEXT :: rl.Color{225, 230, 255, 255}
 COL_DIM :: rl.Color{130, 135, 175, 255}
 COL_GOLD :: rl.Color{255, 220, 70, 255}
 COL_RED :: rl.Color{255, 70, 90, 255}
+
+// Which build this is, shown in the corner so feedback can say which version
+// it's about. build_web.sh sets it to the git commit (git describe); plain
+// desktop builds show "dev".
+VERSION :: #config(VERSION, "dev")
+
+// Google Form for player feedback, as its "Get pre-filled link" URL with
+// GAME_VERSION typed into the version question and GAME_DEVICE into the device
+// question; the game swaps in the real values. Empty hides the button.
+FEEDBACK_URL :: "https://docs.google.com/forms/d/e/1FAIpQLSdH0yxQXitvCZLLbbRl8TytnD4n316PEtUnCzsBUEHKaCCs6Q/viewform?usp=pp_url&entry.1743436012=GAME_VERSION&entry.520799349=GAME_DEVICE"

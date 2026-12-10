@@ -63,6 +63,9 @@
 				// from the device's main pointer so phones get it before a tap.
 				touch: matchMedia("(pointer: coarse)").matches,
 			},
+			// The feedback form link, with GAME_DEVICE left for the page to
+			// fill, and where the game draws its button (web_set_feedback_*).
+			feedback: { url: "", rect: { x: 0, y: 0, w: 0, h: 0 } },
 			// Odin's runtime imports a few functions from a module named "odin_env".
 			// web/odin_env.js adds them to Emscripten's "env" imports, so hand the
 			// wasm that same set under the odin_env name too.
@@ -103,7 +106,26 @@
 				track(e, release);
 				pointer.down = false;
 				pointer.released = true;
+				if (type === "pointerup") openFeedbackIfTapped();
 			}, true);
+		}
+
+		// Browsers only open a new tab from inside the tap's own event, so the
+		// page, not the game, opens the feedback form. The game ignores taps
+		// on the button (src/feedback.odin).
+		function openFeedbackIfTapped() {
+			const { url, rect } = Module.feedback;
+			const inside = (p) => p.x >= rect.x && p.x < rect.x + rect.w && p.y >= rect.y && p.y < rect.y + rect.h;
+			if (!url || !inside(press) || !inside(release)) return;
+			const standalone = matchMedia("(display-mode: standalone)").matches
+				|| matchMedia("(display-mode: fullscreen)").matches || navigator.standalone === true;
+			const device = [
+				navigator.userAgent,
+				`${innerWidth}x${innerHeight}@${devicePixelRatio}`,
+				pointer.touch ? "touch" : "mouse",
+				standalone ? "home screen app" : "browser",
+			].join(" | ");
+			window.open(url.replace("GAME_DEVICE", encodeURIComponent(device)), "_blank", "noopener");
 		}
 
 		// Right-click cancels placement in the game, so don't open the browser menu.

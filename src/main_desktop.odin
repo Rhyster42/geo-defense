@@ -1,6 +1,8 @@
 #+build !js
 package main
 
+import "core:fmt"
+import "core:strings"
 import rl "vendor:raylib"
 
 main :: proc() {
@@ -21,4 +23,13 @@ poll_pointer :: proc() {
 		press_pos   = pos,
 		release_pos = pos,
 	}
+}
+
+platform_set_feedback_url :: proc(url: string) {}
+
+platform_show_feedback_button :: proc(visible: bool) {}
+
+platform_open_feedback :: proc() {
+	url := fill_feedback_url(feedback_url, VERSION, fmt.tprintf("desktop %v", ODIN_OS), context.temp_allocator)
+	rl.OpenURL(strings.clone_to_cstring(url, context.temp_allocator))
 }

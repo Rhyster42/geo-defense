@@ -35,7 +35,7 @@ sell_rect :: proc() -> rl.Rectangle {
 }
 
 start_rect :: proc() -> rl.Rectangle {
-	return {FIELD_W + 16, SCREEN_H - 76, 224, 60}
+	return {FIELD_W + 16, SCREEN_H - 82, 224, 60}
 }
 
 speed_rect :: proc() -> rl.Rectangle {
@@ -121,6 +121,11 @@ handle_input :: proc() {
 
 pointer_pressed :: proc(p: Vec2) {
 	g.press = .None
+	// Works on the game-over screen too, and never counts as a game tap.
+	if feedback_enabled() && rl.CheckCollisionPointRec(p, feedback_rect()) {
+		platform_open_feedback()
+		return
+	}
 	if g.state == .Game_Over {
 		if g.time - g.over_at >= RESTART_DELAY {reset_game()}
 		return

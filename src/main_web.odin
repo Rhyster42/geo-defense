@@ -7,6 +7,7 @@ package main
 import "base:runtime"
 import "core:c"
 import "core:mem"
+import "core:strings"
 import rl "vendor:raylib"
 
 // Provided by Emscripten (libc and its html5 API) and web/odin_env.js at link time.
@@ -21,6 +22,8 @@ foreign {
 	web_pointer_down :: proc() -> b32 ---
 	web_pointer_take_events :: proc() -> c.int ---
 	web_touch_input :: proc() -> b32 ---
+	web_set_feedback_url :: proc(url: cstring) ---
+	web_set_feedback_rect :: proc(x, y, w, h: f64) ---
 }
 
 // Which position web_pointer_x/y report (see web/odin_env.js).
@@ -139,3 +142,23 @@ web_allocator_proc :: proc(
 	}
 	return nil, nil
 }
+
+// The page opens the form itself when the button is tapped (see feedback.odin).
+platform_set_feedback_url :: proc(url: string) {
+	// Kept for the whole session: the page holds on to the pointer.
+	web_set_feedback_url(strings.clone_to_cstring(url))
+}
+
+// Where the button is, in CSS pixels, or nowhere when hidden.
+platform_show_feedback_button :: proc(visible: bool) {
+	if !visible {
+		web_set_feedback_rect(0, 0, 0, 0)
+		return
+	}
+	r := feedback_rect()
+	pos := (view.offset + Vec2{r.x, r.y} * view.scale) / view.dpr
+	size := Vec2{r.width, r.height} * view.scale / view.dpr
+	web_set_feedback_rect(f64(pos.x), f64(pos.y), f64(size.x), f64(size.y))
+}
+
+platform_open_feedback :: proc() {}

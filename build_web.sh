@@ -12,6 +12,9 @@ cd "$(dirname "$0")"
 
 OUT=build/web
 ODIN_ROOT=$(odin root)
+# Shown in the game's corner: the latest tag if there is one, else the commit
+# (e.g. ec72f51), with -dirty for uncommitted changes.
+VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo unknown)
 
 if ! command -v emcc >/dev/null; then
 	EMSDK_ENV="${EMSDK:-$HOME/emsdk}/emsdk_env.sh"
@@ -32,6 +35,7 @@ mkdir -p "$OUT"
 odin build src \
 	-target:js_wasm32 -build-mode:obj \
 	-define:RAYLIB_WASM_LIB=env.o \
+	-define:VERSION="$VERSION" \
 	-vet -strict-style \
 	-out:"$OUT/game.wasm.o"
 
@@ -48,4 +52,4 @@ rm "$OUT/game.wasm.o"
 
 cp web/static/* "$OUT/"
 
-echo "Built $OUT/"
+echo "Built $OUT/ ($VERSION)"
