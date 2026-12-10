@@ -2,6 +2,7 @@
 package main
 
 import "core:fmt"
+import "core:math"
 import "core:strings"
 import rl "vendor:raylib"
 
@@ -22,6 +23,10 @@ poll_pointer :: proc() {
 		released    = rl.IsMouseButtonReleased(.LEFT),
 		press_pos   = pos,
 		release_pos = pos,
+	}
+	gesture = {
+		zoom   = math.pow(f32(1.2), rl.GetMouseWheelMove()),
+		anchor = pos,
 	}
 }
 

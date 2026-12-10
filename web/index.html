@@ -56,8 +56,9 @@
 			pointer: {
 				at: [{ x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 }],
 				down: false,
-				// Since the game last looked, so a tap shorter than a frame still counts.
-				pressed: false, released: false,
+				// Since the game last looked, so a tap shorter than a frame still
+				// counts. Cancelled: a second finger turned the press into a pinch.
+				pressed: false, released: false, cancelled: false,
 				// The last input was a finger. Touchscreens have no hover, so
 				// the game hides hover effects and uses touch wording. Starts
 				// from the device's main pointer so phones get it before a tap.
@@ -66,6 +67,10 @@
 			// The feedback form link, with GAME_DEVICE left for the page to
 			// fill, and where the game draws its button (web_set_feedback_*).
 			feedback: { url: "", rect: { x: 0, y: 0, w: 0, h: 0 } },
+			// Pinching and the mouse wheel since the game last looked
+			// (web_gesture): a zoom factor around x, y and how far the fingers
+			// moved together, in CSS pixels.
+			gesture: { zoom: 1, x: 0, y: 0, panX: 0, panY: 0 },
 			// Odin's runtime imports a few functions from a module named "odin_env".
 			// web/odin_env.js adds them to Emscripten's "env" imports, so hand the
 			// wasm that same set under the odin_env name too.
@@ -81,12 +86,63 @@
 
 		const pointer = Module.pointer;
 		const [now, press, release] = pointer.at;
-		function track(e, also) {
+		function canvasPos(e) {
 			const r = Module.canvas.getBoundingClientRect();
-			now.x = e.clientX - r.left;
-			now.y = e.clientY - r.top;
+			return { x: e.clientX - r.left, y: e.clientY - r.top };
+		}
+		function track(e, also) {
+			Object.assign(now, canvasPos(e));
 			if (also) Object.assign(also, now);
 		}
+
+		// Every finger on the screen, by pointer id. A second one starts a
+		// pinch: the first finger's press is cancelled, and until all of them
+		// are lifted they only zoom and move the board.
+		const gesture = Module.gesture;
+		const fingers = new Map();
+		let pinching = false;
+		// The middle of the first two fingers and how far apart they are.
+		function spread() {
+			const [a, b = a] = fingers.values();
+			return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) };
+		}
+		addEventListener("pointerdown", (e) => {
+			if (e.pointerType !== "touch") return;
+			fingers.set(e.pointerId, canvasPos(e));
+			if (fingers.size < 2 || pinching) return;
+			pinching = true;
+			if (pointer.down) {
+				pointer.down = false;
+				pointer.cancelled = true;
+			}
+		}, true);
+		addEventListener("pointermove", (e) => {
+			if (!fingers.has(e.pointerId)) return;
+			const before = spread();
+			fingers.set(e.pointerId, canvasPos(e));
+			if (!pinching) return;
+			const after = spread();
+			// With one finger left, it keeps moving the board.
+			if (before.d > 0 && after.d > 0) gesture.zoom *= after.d / before.d;
+			gesture.panX += after.x - before.x;
+			gesture.panY += after.y - before.y;
+			gesture.x = after.x;
+			gesture.y = after.y;
+		}, true);
+		for (const type of ["pointerup", "pointercancel"]) {
+			addEventListener(type, (e) => {
+				fingers.delete(e.pointerId);
+				if (fingers.size === 0) pinching = false;
+			}, true);
+		}
+		// The mouse wheel, and pinching on a laptop trackpad (which browsers
+		// send as a wheel with ctrl held), zoom around the mouse.
+		Module.canvas.addEventListener("wheel", (e) => {
+			e.preventDefault();
+			const lines = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1;
+			gesture.zoom *= Math.exp(-e.deltaY * lines * (e.ctrlKey ? 0.01 : 0.002));
+			Object.assign(gesture, canvasPos(e));
+		}, { passive: false });
 		// Only the first finger, and only the left mouse button (raylib handles right-click).
 		const primary = (e) => e.isPrimary && e.button === 0;
 		addEventListener("pointerdown", (e) => {

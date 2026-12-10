@@ -22,6 +22,8 @@ foreign {
 	web_pointer_down :: proc() -> b32 ---
 	web_pointer_take_events :: proc() -> c.int ---
 	web_touch_input :: proc() -> b32 ---
+	web_gesture :: proc(field: Web_Gesture_Field) -> f64 ---
+	web_gesture_clear :: proc() ---
 	web_set_feedback_url :: proc(url: cstring) ---
 	web_set_feedback_rect :: proc(x, y, w, h: f64) ---
 }
@@ -31,6 +33,16 @@ Web_Pointer_At :: enum c.int {
 	Now,
 	Press,
 	Release,
+}
+
+// What web_gesture reports (see web/odin_env.js): the zoom factor, where to
+// zoom around (CSS pixels) and how far the fingers moved together.
+Web_Gesture_Field :: enum c.int {
+	Zoom,
+	X,
+	Y,
+	Pan_X,
+	Pan_Y,
 }
 
 // Phones report up to 3-4 device pixels per CSS pixel. Past 2 the extra
@@ -77,7 +89,14 @@ poll_pointer :: proc() {
 		released    = events & 2 != 0,
 		press_pos   = web_pointer_pos(.Press),
 		release_pos = web_pointer_pos(.Release),
+		cancelled   = events & 4 != 0,
 	}
+	gesture = {
+		zoom   = f32(web_gesture(.Zoom)),
+		anchor = {f32(web_gesture(.X)), f32(web_gesture(.Y))} * view.dpr,
+		pan    = {f32(web_gesture(.Pan_X)), f32(web_gesture(.Pan_Y))} * view.dpr,
+	}
+	web_gesture_clear()
 }
 
 @(private = "file")

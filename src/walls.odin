@@ -133,9 +133,9 @@ wall_at_point :: proc(m: Vec2) -> int {
 	return best
 }
 
-// Wall under the given point, ignoring points close to a post (those pick the post).
+// Wall under the given board position, ignoring points close to a post (those
+// pick the post).
 wall_under :: proc(p: Vec2) -> int {
-	if !on_board(p) {return -1}
 	v, vd := vertex_near(p)
 	if is_post(v) && vd <= tower_hit() {return -1}
 	return wall_at_point(p)

@@ -37,6 +37,8 @@ Game :: struct {
 	wall_sel:          Maybe(Wall),
 	// Where the pointer went down, so the release knows what it finishes.
 	press:             Press,
+	// While dragging empty board (Press.Pan): the pointer last frame, in game units.
+	pan_from:          Vec2,
 	menu:              Menu,
 	over_at:           f32, // g.time when the game ended
 }
@@ -45,6 +47,7 @@ Press :: enum {
 	None,
 	Board,
 	Shop,
+	Pan, // empty board, which moves when dragged
 }
 
 g: Game

@@ -4,6 +4,8 @@ import rl "vendor:raylib"
 
 // Mouse and touch share one path: a press and a release at positions in game
 // units (see view.odin), so a tap is a click and a drag is a mouse drag.
+// Zooming is separate: a pinch or the mouse wheel (Gesture), which never
+// counts as a tap.
 
 // The left mouse button or first finger, in screen pixels. Each platform's
 // poll_pointer fills it in once per frame (main_desktop.odin, main_web.odin).
@@ -18,9 +20,24 @@ Pointer :: struct {
 	// again before the frame.
 	press_pos:   Vec2,
 	release_pos: Vec2,
+	// A second finger came down, turning the touch into a pinch: forget the
+	// press without finishing it. No release follows.
+	cancelled:   bool,
 }
 
 pointer: Pointer
+
+// Pinching and the mouse wheel since the last frame, in screen pixels.
+// poll_pointer fills it in too.
+Gesture :: struct {
+	zoom:   f32, // factor to zoom by, 1 for none
+	anchor: Vec2, // where to zoom around: between the fingers, or the mouse
+	pan:    Vec2, // how far the fingers moved together
+}
+
+gesture := Gesture {
+	zoom = 1,
+}
 
 // Upgrades don't change the route, so they're allowed mid-wave.
 upgrade_selected :: proc() {
@@ -122,6 +139,22 @@ handle_input :: proc() {
 	// Checked after the press so a tap that starts and ends in one frame still lands.
 	// Shift keeps placing the same tower after one is built.
 	if pointer.released {pointer_released(screen_to_game(pointer.release_pos), rl.IsKeyDown(.LEFT_SHIFT))}
+	if pointer.cancelled {pointer_cancelled()}
+
+	// Dragging empty board moves it.
+	if g.press == .Pan && pointer.down {
+		p := pointer_pos()
+		pan_board(p - g.pan_from)
+		g.pan_from = p
+	}
+	if !paused_by_menu() {
+		apply_gesture(gesture)
+	}
+}
+
+apply_gesture :: proc(gs: Gesture) {
+	pan_board(gs.pan / view.scale)
+	if gs.zoom != 1 {zoom_board(gs.zoom, screen_to_game(gs.anchor))}
 }
 
 pointer_pressed :: proc(p: Vec2) {
@@ -171,7 +204,8 @@ pointer_pressed :: proc(p: Vec2) {
 	// finger can slide the preview into place first.
 	if g.placing {return}
 
-	v, vd := vertex_near(p)
+	b := game_to_board(p)
+	v, vd := vertex_near(b)
 	// Pressing a post (a tower or a base corner) starts a drag: release on
 	// the same tower selects it, release on another post in line builds a wall.
 	if is_post(v) && vd <= tower_hit() {
@@ -183,7 +217,7 @@ pointer_pressed :: proc(p: Vec2) {
 	// Walls are free, so removing one takes just two taps: one to pick it,
 	// one to confirm.
 	if !g.wave_active {
-		if wi := wall_at_point(p); wi >= 0 {
+		if wi := wall_at_point(b); wi >= 0 {
 			w := g.walls[wi]
 			if is_wall_selected(w) {
 				remove_wall(wi)
@@ -195,8 +229,11 @@ pointer_pressed :: proc(p: Vec2) {
 			return
 		}
 	}
+	// Empty board: deselect, and drag to move the board.
 	g.selected = -1
 	g.wall_sel = nil
+	g.press = .Pan
+	g.pan_from = p
 }
 
 // The corner buttons. Returns whether p was on one.
@@ -229,7 +266,7 @@ pointer_released :: proc(p: Vec2, keep_placing := false) {
 	// there. That covers dragging a tower out of the shop, and tapping the
 	// shop and then the board.
 	if on_board(p) {
-		v, _ := vertex_near(p)
+		v, _ := vertex_near(game_to_board(p))
 		// A spot that can't be built on leaves placing on, to try elsewhere.
 		if place_tower(v) && !keep_placing {g.placing = false}
 		return
@@ -238,10 +275,17 @@ pointer_released :: proc(p: Vec2, keep_placing := false) {
 	g.placing = false
 }
 
+// A second finger turned the press into a pinch. A tower being placed stays
+// picked, so it can still be put down after zooming in.
+pointer_cancelled :: proc() {
+	g.press = .None
+	g.dragging = false
+}
+
 finish_drag :: proc(p: Vec2) {
 	g.dragging = false
 	if !on_board(p) {return}
-	v, _ := vertex_near(p)
+	v, _ := vertex_near(game_to_board(p))
 	if v == g.drag_from {
 		g.selected = tower_at(v)
 	} else {

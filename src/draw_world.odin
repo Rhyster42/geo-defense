@@ -159,9 +159,9 @@ draw_enemy :: proc(e: Enemy) {
 draw_world :: proc() {
 	draw_board()
 
-	p := pointer_pos()
+	p := board_pointer_pos()
 	// A finger only points at something while it's touching.
-	pointing := on_board(p) && (!view.touch || pointer.down)
+	pointing := on_board(pointer_pos()) && (!view.touch || pointer.down)
 
 	hover := -1
 	if pointing && !view.touch && g.state == .Playing && !g.wave_active && !g.placing && !g.dragging {
@@ -179,7 +179,7 @@ draw_world :: proc() {
 	}
 
 	// Wall being dragged out from a tower.
-	if g.dragging && on_board(p) {
+	if g.dragging && pointing {
 		from := vertex_pos(g.drag_from)
 		if v, _ := vertex_near(p); v != g.drag_from {
 			if can_make_wall(g.drag_from, v) {

@@ -257,6 +257,7 @@ draw_help :: proc() {
 		"to go around them. Base corners count as towers.",
 		fmt.ctprintf("%s a wall twice to remove it.", tap),
 		fmt.ctprintf("%s a tower to upgrade or sell it.", tap),
+		fmt.ctprintf("%s to zoom in. Drag empty board to move it.", view.touch ? "Pinch" : "Scroll"),
 		"",
 		"Build between waves. Enemies always need a way",
 		"through, so you can't wall the base in.",

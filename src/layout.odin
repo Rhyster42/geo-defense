@@ -71,14 +71,17 @@ close_rect :: proc(m: Menu) -> rl.Rectangle {
 }
 
 // The popup beside the selected tower, on whichever side has room, kept on
-// screen and clear of the tower itself.
+// screen and clear of the tower itself. It isn't zoomed, but follows the
+// tower when the board is.
 popup_rect :: proc() -> rl.Rectangle {
 	if g.selected < 0 {return {}}
 	w, h := f32(fs(230, 270)), f32(fs(184, 214))
-	pos := vertex_pos(g.towers[g.selected].vert)
-	gap := f32(36)
+	pos := board_to_game(vertex_pos(g.towers[g.selected].vert))
+	gap := 36 * board_view.zoom
 	x := pos.x + gap
 	if x + w > SCREEN_W - 8 {x = pos.x - gap - w}
+	// Only when the tower has been moved off screen.
+	x = clamp(x, 8, SCREEN_W - 8 - w)
 	y := clamp(pos.y - h / 2, 8, SCREEN_H - 8 - h)
 	return {x, y, w, h}
 }
@@ -114,7 +117,7 @@ wave_rect :: proc() -> rl.Rectangle {
 	return {SCREEN_W - 170, 110, 156, 38}
 }
 
-// Is p on a button or popup rather than the board?
+// Is p (game units) on a button or popup rather than the board?
 over_ui :: proc(p: Vec2) -> bool {
 	for r in corner_rects() {
 		if rl.CheckCollisionPointRec(p, r) {return true}

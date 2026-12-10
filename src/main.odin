@@ -44,14 +44,17 @@ game_frame :: proc() {
 	if paused {
 		draw_rotate_prompt()
 	} else {
-		rl.BeginMode2D(view_camera())
-		// Keep particles and range circles out of the bars around the game.
+		// Keep particles, range circles and the zoomed-in board out of the
+		// bars around the game.
 		rl.BeginScissorMode(i32(view.offset.x), i32(view.offset.y), i32(SCREEN_W * view.scale), i32(SCREEN_H * view.scale))
+		rl.BeginMode2D(board_camera())
 		draw_world()
+		rl.EndMode2D()
+		rl.BeginMode2D(view_camera())
 		draw_ui()
 		if g.state == .Game_Over {draw_game_over()}
-		rl.EndScissorMode()
 		rl.EndMode2D()
+		rl.EndScissorMode()
 	}
 	rl.EndDrawing()
 

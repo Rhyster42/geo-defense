@@ -33,14 +33,23 @@ addToLibrary({
 	web_pointer_x: (at) => Module.pointer.at[at].x,
 	web_pointer_y: (at) => Module.pointer.at[at].y,
 	web_pointer_down: () => (Module.pointer.down ? 1 : 0),
-	// Presses (1) and releases (2) since the last call.
+	// Presses (1), releases (2) and presses turned into a pinch (4) since the last call.
 	web_pointer_take_events: () => {
 		const p = Module.pointer;
-		const events = (p.pressed ? 1 : 0) | (p.released ? 2 : 0);
-		p.pressed = p.released = false;
+		const events = (p.pressed ? 1 : 0) | (p.released ? 2 : 0) | (p.cancelled ? 4 : 0);
+		p.pressed = p.released = p.cancelled = false;
 		return events;
 	},
 	web_touch_input: () => (Module.pointer.touch ? 1 : 0),
+	// Pinching and the mouse wheel since the last clear: the zoom factor (0),
+	// where to zoom around (1, 2) and how far the fingers moved together (3, 4).
+	web_gesture: (field) => {
+		const g = Module.gesture;
+		return [g.zoom, g.x, g.y, g.panX, g.panY][field];
+	},
+	web_gesture_clear: () => {
+		Object.assign(Module.gesture, { zoom: 1, panX: 0, panY: 0 });
+	},
 
 	// The feedback form link and where its button is (CSS pixels); the page
 	// opens the form when the button is tapped (web/index.html).

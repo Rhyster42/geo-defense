@@ -52,6 +52,7 @@ teardown :: proc() {
 		scale = 1,
 		dpr   = 1,
 	}
+	reset_board_view()
 }
 
 // Places a tower directly, skipping the shop. Returns whether it was built.
@@ -1039,6 +1040,102 @@ finger_reaches_further_than_mouse :: proc(t: ^testing.T) {
 	testing.expect_value(t, wall_under(near), -1)
 	view.touch = true
 	testing.expect_value(t, wall_under(near), 0)
+}
+
+// --- Zooming the board ------------------------------------------------------
+
+expect_near :: proc(t: ^testing.T, got, want: Vec2, loc := #caller_location) {
+	testing.expectf(t, rl.Vector2Distance(got, want) < 0.01, "got %v, want %v", got, want, loc = loc)
+}
+
+@(test)
+zoom_keeps_the_board_under_the_fingers :: proc(t: ^testing.T) {
+	defer reset_board_view()
+
+	// Unzoomed, board and game positions are the same.
+	p := Vec2{300, 200}
+	expect_near(t, game_to_board(p), p)
+
+	under := game_to_board(p)
+	zoom_board(2, p)
+	testing.expect_value(t, board_view.zoom, 2)
+	expect_near(t, board_to_game(under), p)
+	expect_near(t, game_to_board(board_to_game({500, 600})), {500, 600})
+
+	// Zoom stays between the whole board and MAX_ZOOM.
+	zoom_board(100, p)
+	testing.expect_value(t, board_view.zoom, f32(MAX_ZOOM))
+	zoom_board(0.001, p)
+	testing.expect_value(t, board_view.zoom, 1)
+	expect_near(t, board_view.center, GAME_MID)
+
+	// Fully zoomed out the board can't move; zoomed in it can, but not off screen.
+	pan_board({100, 50})
+	expect_near(t, board_view.center, GAME_MID)
+	zoom_board(2, GAME_MID)
+	pan_board({100, 50})
+	expect_near(t, board_view.center, GAME_MID - {50, 25})
+	pan_board({100_000, -100_000})
+	expect_near(t, game_to_board({0, SCREEN_H}), {0, SCREEN_H})
+}
+
+@(test)
+zoomed_in_taps_land_where_they_look :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	zoom_board(2.5, {900, 500})
+	v := [2]int{3, 1}
+	on_screen := board_to_game(vertex_pos(v))
+	testing.expect(t, on_board(on_screen), "the spot is still in view")
+	// Slightly off the spot on screen still snaps to it.
+	open_shop(t)
+	drag(shop_center(.Pulse), on_screen + {20, 15})
+	testing.expect_value(t, tower_at(v), 0)
+
+	// Tapping it selects it, and the popup sits beside it on screen.
+	tap(on_screen)
+	testing.expect_value(t, g.selected, 0)
+	r := popup_rect()
+	nearest := Vec2{clamp(on_screen.x, r.x, r.x + r.width), clamp(on_screen.y, r.y, r.y + r.height)}
+	testing.expect(t, rl.Vector2Distance(on_screen, nearest) > 24 * board_view.zoom, "popup covers its tower")
+
+	// Moving the tower off screen keeps the popup on screen.
+	pan_board({100_000, 0})
+	r = popup_rect()
+	testing.expect(t, r.x >= 0 && r.x + r.width <= SCREEN_W)
+}
+
+@(test)
+pinch_cancels_a_press :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	// Starting a wall, then a second finger: no wall, no selection.
+	a, b := [2]int{-2, -3}, [2]int{1, -3}
+	testing.expect(t, build(a))
+	testing.expect(t, build(b))
+	pointer_pressed(vertex_pos(a))
+	testing.expect(t, g.dragging)
+	pointer_cancelled()
+	testing.expect(t, !g.dragging)
+	testing.expect_value(t, len(g.walls), 0)
+	testing.expect_value(t, g.selected, -1)
+
+	// A tower dragged out of the shop stays picked, to put down after zooming.
+	open_shop(t)
+	pointer_pressed(shop_center(.Frost))
+	pointer_cancelled()
+	testing.expect(t, g.placing)
+	tap(vertex_pos({3, 0}))
+	testing.expect(t, tower_at({3, 0}) >= 0)
+
+	// Empty board moves when dragged; towers and walls don't.
+	pointer_pressed(vertex_pos({-4, 1}))
+	testing.expect_value(t, g.press, Press.Pan)
+	pointer_released(vertex_pos({-4, 1}))
+	pointer_pressed(vertex_pos(a))
+	testing.expect(t, g.press != .Pan)
 }
 
 @(test)
