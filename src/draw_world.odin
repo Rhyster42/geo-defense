@@ -23,13 +23,15 @@ SHOT_H :: 15
 CANNON_ARC :: 40 // how much higher a cannon shell flies halfway along
 PARTICLE_H :: 12
 
-// The base is a block of three stepped tiers with an antenna on top: each
-// tier's radius, and the heights it runs between. Its lives count floats
-// above the antenna.
-BASE_TIERS :: [3][3]f32{{26, 0, 52}, {19, 52, 82}, {11, 82, 94}}
-BASE_ANTENNA :: 116
-BASE_LABEL_H :: 124
+// The base is a small city: a spire in the middle, with its core glowing at
+// the top, and a building in each of its triangles but the door's. Its lives
+// count floats above the spire.
+SPIRE_TOP :: 100
+BASE_LABEL_H :: 120
 BASE_LABEL_SIZE :: 22
+// How far out from the middle the buildings stand: in the middle of their
+// triangles.
+CITY_RING :: STEP
 
 // Towers sit on triangle corners, and enemies pass about 31px from them when
 // crossing an edge, so shapes are kept to roughly an 18-20px radius: a
@@ -203,17 +205,81 @@ draw_base_wall :: proc(a, b: Vec2, col: rl.Color) {
 	draw_sheet(a, b, 0, POST_H, col, 1, 3)
 }
 
-// The base itself: a skyscraper with lit windows, and the lives it has left
-// above it.
-draw_base :: proc(col: rl.Color, beat: f32) {
-	c := vertex_pos(g.base)
-	for tier, k in BASE_TIERS {
-		draw_prism(c, 6, tier[0], 0, tier[1], tier[2], col, 1, k == 0 ? 3 : 2.5)
-		draw_windows(c, tier[0], tier[1], tier[2], k, col)
+// The city's buildings, one per triangle of the base, round from the one
+// between corners 0 and 1 (lower right). The door's triangle is left empty.
+// Short ones at the front, so they don't hide the spire.
+Building :: enum {
+	Dome,
+	Landing_Pad,
+	Tri_Tower,
+	Twin_Tier,
+	Slab,
+	Needle,
+}
+
+CITY :: [6]Building{.Dome, .Landing_Pad, .Tri_Tower, .Twin_Tier, .Slab, .Needle}
+
+// Where the building in triangle i stands.
+building_pos :: proc(i: int) -> Vec2 {
+	a := f32(30 + 60 * i) * math.RAD_PER_DEG
+	return vertex_pos(g.base) + Vec2{math.cos(a), math.sin(a)} * CITY_RING
+}
+
+// A small light on top of a building, blinking now and then. `seed` keeps
+// them from all blinking together.
+draw_beacon :: proc(pos: Vec2, h: f32, col: rl.Color, seed: f32) {
+	on := math.mod(g.time * 0.8 + seed, 2) < 1.6
+	light := rl.ColorLerp(col, rl.WHITE, 0.5)
+	rl.DrawCircleV(tilt(pos, h), on ? 2.5 : 1.5, on ? light : rl.Fade(light, 0.4))
+}
+
+draw_building :: proc(i: int, base_col: rl.Color) {
+	pos := building_pos(i)
+	seed := f32(i) * 0.7
+	// The back row is dimmer, so the front stands out from it.
+	col := i >= 3 ? rl.ColorLerp(base_col, COL_BG, 0.3) : base_col
+	city := CITY
+	switch city[i] {
+	case .Dome:
+		draw_dome(pos, 15, col)
+		draw_beacon(pos, 15, col, seed)
+	case .Landing_Pad:
+		draw_prism(pos, 6, 12, 0, 0, 20, col, 1, 2)
+		floor_ring(pos, 7, 1.5, rl.Fade(col, 0.8), 20)
+		draw_beacon(pos, 20, col, seed)
+	case .Tri_Tower:
+		draw_taper(pos, 3, 14, 8, -90, 0, 30, col, 1, 2)
+		draw_beacon(pos, 30, col, seed)
+	case .Twin_Tier:
+		draw_taper(pos, 8, 13, 11, 0, 0, 34, col, 1, 2)
+		draw_prism(pos, 8, 7, 0, 34, 54, col, 1, 2)
+		draw_beacon(pos, 54, col, seed)
+	case .Slab:
+		draw_taper(pos, 4, 15, 11, 0, 0, 42, col, 1, 2)
+		draw_beacon(pos, 42, col, seed)
+	case .Needle:
+		draw_taper(pos, 4, 9, 3, 45, 0, 68, col, 1, 2)
+		floor_ring(pos, 12, 1.5, rl.Fade(col, 0.7), 40)
+		draw_beacon(pos, 68, col, seed)
 	}
-	roof := BASE_TIERS[len(BASE_TIERS) - 1][2]
-	line(tilt(c, roof), tilt(c, BASE_ANTENNA), 2, col)
-	rl.DrawCircleV(tilt(c, BASE_ANTENNA), 2.5 + 2 * beat, rl.ColorLerp(col, rl.WHITE, beat))
+}
+
+// The spire in the middle of the city, with the base's lives above it. A ring
+// floats round it, its far half behind the spire and its near half in front.
+draw_spire :: proc(col: rl.Color, beat: f32) {
+	c := vertex_pos(g.base)
+	ring_h := f32(58) + 3 * math.sin(g.time * 1.5)
+	ring := rl.Fade(col, 0.7)
+	floor_arc(c, 22, ring_h, 180, 360, 2, ring)
+	draw_prism(c, 6, 16, 0, 0, 14, col)
+	draw_taper(c, 6, 11, 4, 0, 14, 80, col)
+	line(tilt(c, 80), tilt(c, SPIRE_TOP), 2, col)
+	floor_arc(c, 22, ring_h, 0, 180, 2, ring)
+
+	// The core: what the enemies are after.
+	core := tilt(c, SPIRE_TOP)
+	rl.DrawCircleV(core, 9 + 3 * beat, rl.Fade(col, 0.2))
+	rl.DrawCircleV(core, 4 + 1.5 * beat, rl.ColorLerp(col, rl.WHITE, 0.6))
 
 	s := tilt(c, BASE_LABEL_H)
 	text_center(fmt.ctprintf("%d", g.lives), i32(s.x), i32(s.y) - BASE_LABEL_SIZE, BASE_LABEL_SIZE, COL_TEXT)
@@ -222,32 +288,10 @@ draw_base :: proc(col: rl.Color, beat: f32) {
 // The area the base and its label cover, in scene positions.
 base_rect :: proc(base: [2]int) -> rl.Rectangle {
 	c := vertex_pos(base)
-	r := BASE_TIERS[0][0] + 4
+	r := TRI - 8
 	top := tilt(c, BASE_LABEL_H).y - BASE_LABEL_SIZE
 	bottom := tilt(c + {0, r}).y
 	return {c.x - r, top, 2 * r, bottom - top}
-}
-
-// Rows of windows across a tier's sides facing the viewer, a few of them
-// going dark now and then.
-draw_windows :: proc(c: Vec2, r, h0, h1: f32, tier: int, col: rl.Color) {
-	lit := rl.Fade(rl.ColorLerp(col, rl.WHITE, 0.55), 0.85)
-	floor := board_poly(c, 6, r, 0)
-	// Three windows across each side.
-	spans := [3][2]f32{{0.15, 0.32}, {0.42, 0.58}, {0.68, 0.85}}
-	for i in 0 ..< 6 {
-		if front, _ := side_faces_viewer(floor, c, i); !front {continue}
-		a, b := floor.pts[i], floor.pts[(i + 1) % 6]
-		row := 0
-		for h := h0 + 6; h < h1 - 3; h += 8 {
-			for sp, k in spans {
-				seed := f32(tier * 97 + i * 31 + row * 7 + k * 3)
-				if math.sin(g.time * 0.6 + seed * 1.37) < -0.6 {continue}
-				line(tilt(linalg.lerp(a, b, sp[0]), h), tilt(linalg.lerp(a, b, sp[1]), h), 2, lit)
-			}
-			row += 1
-		}
-	}
 }
 
 // A corner of the base, which walls can start or end at without a tower.
@@ -356,13 +400,14 @@ Thing_Kind :: enum {
 	Wall,
 	Base_Wall,
 	Post,
-	Base,
+	Spire,
+	Building,
 }
 
 Thing :: struct {
 	depth: f32, // how far down the board it stands; bigger is nearer
 	kind:  Thing_Kind,
-	i:     int, // into g.towers, g.enemies or g.projectiles
+	i:     int, // into g.towers, g.enemies or g.projectiles, or a building's triangle
 	a, b:  Vec2, // a piece of wall's ends, or a post's position
 	col:   rl.Color,
 }
@@ -421,7 +466,11 @@ draw_world :: proc() {
 	for s, i in g.projectiles {
 		append(&things, Thing{depth = s.pos.y, kind = .Shot, i = i})
 	}
-	append(&things, Thing{depth = vertex_pos(g.base).y, kind = .Base})
+	append(&things, Thing{depth = vertex_pos(g.base).y, kind = .Spire})
+	for i in 0 ..< 6 {
+		if i == g.base_door {continue}
+		append(&things, Thing{depth = building_pos(i).y, kind = .Building, i = i})
+	}
 	for i in 0 ..< 6 {
 		if i == g.base_door {continue}
 		va, vb := base_side(i)
@@ -456,8 +505,10 @@ draw_world :: proc() {
 			draw_base_wall(th.a, th.b, base_col)
 		case .Post:
 			draw_post(th.a, base_col)
-		case .Base:
-			draw_base(base_col, beat)
+		case .Spire:
+			draw_spire(base_col, beat)
+		case .Building:
+			draw_building(th.i, base_col)
 		}
 	}
 

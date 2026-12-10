@@ -108,8 +108,14 @@ face_alpha :: proc(out: Vec2) -> f32 {
 // An upright prism standing on a regular polygon (see board_poly), from h0
 // off the floor up to h1.
 draw_prism :: proc(c: Vec2, sides: int, r, rot, h0, h1: f32, col: rl.Color, alpha: f32 = 1, thick: f32 = 2.5) {
-	floor := board_poly(c, sides, r, rot)
-	lo, hi := tilt_poly(floor, h0), tilt_poly(floor, h1)
+	draw_taper(c, sides, r, r, rot, h0, h1, col, alpha, thick)
+}
+
+// Like draw_prism, but narrowing (or widening) from radius r0 at the bottom
+// to r1 at the top.
+draw_taper :: proc(c: Vec2, sides: int, r0, r1, rot, h0, h1: f32, col: rl.Color, alpha: f32 = 1, thick: f32 = 2.5) {
+	floor := board_poly(c, sides, r0, rot)
+	lo, hi := tilt_poly(floor, h0), tilt_poly(board_poly(c, sides, r1, rot), h1)
 
 	// Edges round the back, seen through the front.
 	faint := rl.Fade(col, 0.22 * alpha)
@@ -132,6 +138,40 @@ draw_prism :: proc(c: Vec2, sides: int, r, rot, h0, h1: f32, col: rl.Color, alph
 
 	fill_poly(hi, rl.Fade(col, 0.3 * alpha))
 	outline_poly(hi, thick, rl.Fade(col, alpha))
+}
+
+// Part of a circle lying h above the floor, from angle a0 to a1 (degrees,
+// 0 pointing right, 90 towards the viewer).
+floor_arc :: proc(c: Vec2, r, h, a0, a1, thick: f32, col: rl.Color) {
+	segs := max(2, int(abs(a1 - a0) / 9))
+	prev := tilt(c + Vec2{math.cos(a0 * math.RAD_PER_DEG), math.sin(a0 * math.RAD_PER_DEG)} * r, h)
+	for i in 1 ..= segs {
+		a := (a0 + (a1 - a0) * f32(i) / f32(segs)) * math.RAD_PER_DEG
+		p := tilt(c + Vec2{math.cos(a), math.sin(a)} * r, h)
+		rl.DrawLineEx(prev, p, thick, col)
+		prev = p
+	}
+}
+
+// A wireframe dome of radius r sitting on the floor: its outline, a couple
+// of rings round it, and a light on top.
+draw_dome :: proc(c: Vec2, r: f32, col: rl.Color) {
+	fill_floor_circle(c, r, rl.Fade(col, 0.15))
+	// Seen from the front, its outline is a half circle standing up.
+	mid := tilt(c)
+	prev := tilt(c + {r, 0})
+	for i in 1 ..= 16 {
+		a := f32(i) * math.PI / 16
+		p := tilt(c + {math.cos(a) * r, 0}, math.sin(a) * r)
+		fill_triangle(mid, prev, p, rl.Fade(col, 0.16))
+		line(prev, p, 2.5, col)
+		prev = p
+	}
+	floor_arc(c, r, 0, 0, 180, 2, rl.Fade(col, 0.8))
+	for deg in ([]f32{30, 60}) {
+		a := deg * math.RAD_PER_DEG
+		floor_arc(c, r * math.cos(a), r * math.sin(a), 0, 180, 1.5, rl.Fade(col, 0.6))
+	}
 }
 
 // An upright see-through sheet along the floor from a to b, from h0 up to h1,
