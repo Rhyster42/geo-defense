@@ -3,15 +3,21 @@ package main
 import "core:math"
 import rl "vendor:raylib"
 
+// Every node the player has placed is in g.towers: as .Node until it's built
+// into one of the other kinds.
 Tower_Kind :: enum {
+	Node,
 	Pulse,
 	Frost,
 	Cannon,
 }
 
+// What a node can be built into.
+TOWER_KINDS :: [3]Tower_Kind{.Pulse, .Frost, .Cannon}
+
 Tower :: struct {
 	kind:     Tower_Kind,
-	vert:     [2]int, // grid intersection the tower sits on
+	vert:     [2]int, // grid intersection the node sits on
 	level:    int,
 	cooldown: f32,
 	rot:      f32,
@@ -29,6 +35,7 @@ Tower_Stats :: struct {
 
 tower_name :: proc(k: Tower_Kind) -> cstring {
 	switch k {
+	case .Node:   return "NODE"
 	case .Pulse:  return "PULSE"
 	case .Frost:  return "FROST"
 	case .Cannon: return "CANNON"
@@ -38,6 +45,7 @@ tower_name :: proc(k: Tower_Kind) -> cstring {
 
 tower_desc :: proc(k: Tower_Kind) -> cstring {
 	switch k {
+	case .Node:   return "Holds up walls"
 	case .Pulse:  return "Fast single shots"
 	case .Frost:  return "Slows nearby enemies"
 	case .Cannon: return "Slow, splash damage"
@@ -47,6 +55,7 @@ tower_desc :: proc(k: Tower_Kind) -> cstring {
 
 tower_cost :: proc(k: Tower_Kind) -> int {
 	switch k {
+	case .Node:   return 0
 	case .Pulse:  return 50
 	case .Frost:  return 70
 	case .Cannon: return 110
@@ -56,6 +65,7 @@ tower_cost :: proc(k: Tower_Kind) -> int {
 
 tower_color :: proc(k: Tower_Kind) -> rl.Color {
 	switch k {
+	case .Node:   return COL_WALL
 	case .Pulse:  return {60, 230, 255, 255}
 	case .Frost:  return {110, 255, 170, 255}
 	case .Cannon: return {255, 230, 60, 255}
@@ -66,6 +76,8 @@ tower_color :: proc(k: Tower_Kind) -> rl.Color {
 tower_stats :: proc(k: Tower_Kind, level: int) -> Tower_Stats {
 	l := f32(level - 1)
 	switch k {
+	case .Node:
+		return {}
 	case .Pulse:
 		return {range = 140 + 12 * l, rate = 0.45 - 0.07 * l, dmg = 9 + 6 * l}
 	case .Frost:
@@ -87,14 +99,41 @@ tower_at :: proc(v: [2]int) -> int {
 	return -1
 }
 
-// Towers sit on triangle corners, so they never block enemies; only walls do.
-// Building is only allowed between waves, and never in the middle of the base.
-can_build :: proc(v: [2]int) -> bool {
-	return !g.wave_active && in_verts(v) && v != g.base && tower_at(v) < 0
+// Towers are built on nodes, between waves. They sit on triangle corners, so
+// they never block enemies; only walls do.
+can_build_tower :: proc(i: int, k: Tower_Kind) -> bool {
+	if i < 0 || i >= len(g.towers) || g.wave_active || k == .Node {return false}
+	return g.towers[i].kind == .Node && g.money >= tower_cost(k)
+}
+
+build_tower :: proc(i: int, k: Tower_Kind) -> bool {
+	if !can_build_tower(i, k) {return false}
+	t := &g.towers[i]
+	cost := tower_cost(k)
+	g.money -= cost
+	t^ = Tower{kind = k, vert = t.vert, level = 1, spent = cost}
+	burst(vertex_pos(t.vert), tower_color(k), 14, 200)
+	return true
+}
+
+// Selling a tower leaves the node it stood on, walls and all.
+sell_tower :: proc(i: int) -> bool {
+	if i < 0 || i >= len(g.towers) || g.wave_active {return false}
+	t := &g.towers[i]
+	if t.kind == .Node {return false}
+	g.money += sell_value(t^)
+	burst(vertex_pos(t.vert), tower_color(t.kind), 12, 180)
+	t^ = Tower{kind = .Node, vert = t.vert, level = 1}
+	return true
+}
+
+sell_value :: proc(t: Tower) -> int {
+	return int(f32(t.spent) * 0.7)
 }
 
 update_towers :: proc(dt: f32) {
 	for &t in g.towers {
+		if t.kind == .Node {continue}
 		st := tower_stats(t.kind, t.level)
 		pos := vertex_pos(t.vert)
 		t.flash = max(0, t.flash - dt)

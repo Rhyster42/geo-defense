@@ -239,8 +239,8 @@ is_entrance :: proc(a, b: [2]int) -> bool {
 	return (e.a == a && e.b == b) || (e.a == b && e.b == a)
 }
 
-// The ring of six vertices around the base. They work as wall posts with or
-// without a tower on them.
+// The ring of six vertices around the base: power nodes it comes with, which
+// the player's nodes branch out from.
 base_corners :: proc() -> (out: [6][2]int) {
 	for d, i in HEX_DIRS {out[i] = g.base + d}
 	return
@@ -300,10 +300,7 @@ can_cross :: proc(s: Side) -> bool {
 // Rebuild blocked edges, distances to the base, and the route. Call after any layout change.
 recompute_flow :: proc() {
 	blocked = {}
-	for w in g.walls {
-		step, n, _ := line_steps(w.a, w.b)
-		for k in 0 ..< n {block_edge(w.a + step * k, w.a + step * (k + 1))}
-	}
+	for w in g.walls {block_edge(w.a, w.b)}
 	for i in 0 ..< 6 {
 		if i == g.base_door {continue}
 		block_edge(base_side(i))

@@ -30,6 +30,11 @@ WALL_HIT :: 14
 TOWER_HIT_TOUCH :: 30
 WALL_HIT_TOUCH :: 22
 
+// Power nodes: the posts walls run between (see walls.odin). The game starts
+// with this many to place, and each wave survived adds more.
+NODES_START :: 2
+NODES_PER_WAVE :: 2
+
 // Seconds the game-over screen ignores taps, so a tap already on its way
 // when the last life goes doesn't restart before the player sees the result.
 RESTART_DELAY :: 1.0

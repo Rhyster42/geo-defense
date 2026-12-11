@@ -2,8 +2,8 @@
 #+build !js
 package main
 
-// Headless tests for the game logic: pathing, walls, economy and whole waves.
-// Nothing here opens a window or draws.
+// Headless tests for the game logic: pathing, nodes and walls, economy and
+// whole waves. Nothing here opens a window or draws.
 //
 // The game keeps its state in the global `g`, so tests must run one at a time:
 //
@@ -28,15 +28,16 @@ TEST_BASE :: [2]int{-1, 3}
 // Its bottom side, from (-1,4) to (-2,4), is the door.
 TEST_DOOR :: 1
 
-// Fresh game with a fixed entrance and base, a fixed seed and plenty of money,
-// so results don't depend on random rolls.
-setup :: proc(entrance := TOP_ENTRANCE, base := TEST_BASE, door := TEST_DOOR, money := 100_000) {
+// Fresh game with a fixed entrance and base, a fixed seed, plenty of money
+// and plenty of nodes, so results don't depend on random rolls.
+setup :: proc(entrance := TOP_ENTRANCE, base := TEST_BASE, door := TEST_DOOR, money := 100_000, nodes := 1000) {
 	rand.reset(u64(1))
 	reset_game()
 	g.entrance = entrance
 	g.base = base
 	g.base_door = door
 	g.money = money
+	g.node_cap = nodes
 	recompute_flow()
 }
 
@@ -58,10 +59,56 @@ teardown :: proc() {
 	reset_board_view()
 }
 
-// Places a tower directly, skipping the shop. Returns whether it was built.
+// Places nodes in a straight line from the node `from`, each walled to the one
+// before. Returns whether all of them went down.
+chain :: proc(from, dir: [2]int, n: int) -> bool {
+	prev := from
+	for _ in 0 ..< n {
+		if !place_node(prev + dir, prev) {return false}
+		prev += dir
+	}
+	return true
+}
+
+// A tower on v, skipping the node rules: puts a node there first if there
+// isn't one. For tests about combat rather than building.
 build :: proc(v: [2]int, kind := Tower_Kind.Pulse) -> bool {
-	g.place_kind = kind
-	return place_tower(v)
+	i := tower_at(v)
+	if i < 0 {
+		if !in_verts(v) || v == g.base || is_base_corner(v) {return false}
+		append(&g.towers, Tower{kind = .Node, vert = v, level = 1})
+		i = len(g.towers) - 1
+	}
+	return build_tower(i, kind)
+}
+
+// When a and b are on one line of edges: the step from one vertex to the next
+// along it, and how many edges long it is.
+line_steps :: proc(a, b: [2]int) -> (step: [2]int, n: int, ok: bool) {
+	d := b - a
+	if d == {} {return}
+	if d.x != 0 && d.y != 0 && d.x != -d.y {return}
+	n = max(abs(d.x), abs(d.y))
+	return d / n, n, true
+}
+
+// A straight wall from a to b, skipping the node rules: a node on every
+// vertex along it and a wall on every edge, leaving out the base's sides.
+// For tests about pathing rather than building.
+lay_wall :: proc(t: ^testing.T, a, b: [2]int, loc := #caller_location) {
+	step, n, ok := line_steps(a, b)
+	testing.expectf(t, ok, "%v to %v isn't a line", a, b, loc = loc)
+	for k in 0 ..= n {
+		v := a + step * k
+		if !is_post(v) {append(&g.towers, Tower{kind = .Node, vert = v, level = 1})}
+		if k == 0 {continue}
+		u := v - step
+		if is_base_side(u, v) {continue}
+		testing.expectf(t, can_make_wall(u, v), "no wall can go from %v to %v", u, v, loc = loc)
+		lo, hi := wall_ends(u, v)
+		append(&g.walls, Wall{lo, hi})
+	}
+	recompute_flow()
 }
 
 // Can an enemy cross the edge between neighbouring vertices a and b, from
@@ -105,9 +152,6 @@ rect_center :: proc(r: rl.Rectangle) -> Vec2 {
 	return {r.x + r.width / 2, r.y + r.height / 2}
 }
 
-shop_center :: proc(k: Tower_Kind) -> Vec2 {
-	return rect_center(shop_item_rect(k))
-}
 
 // Runs one wave through `update`, like the game loop minus input and drawing.
 // Returns false if the wave didn't finish within `max_seconds` of game time.
@@ -138,20 +182,19 @@ expect_valid_route :: proc(t: ^testing.T, loc := #caller_location) {
 	}
 }
 
-// Invariants that must hold for any layout of towers and walls.
+
+// Invariants that must hold for any layout of nodes and walls.
 expect_layout_consistent :: proc(t: ^testing.T, loc := #caller_location) {
 	for w in g.walls {
-		testing.expectf(t, is_post(w.a) && is_post(w.b), "wall %v has no post at an end", w, loc = loc)
+		testing.expectf(t, is_post(w.a) && is_post(w.b), "wall %v has no node at an end", w, loc = loc)
 		testing.expectf(t, vert_less(w.a, w.b), "wall %v isn't stored low-to-high", w, loc = loc)
-		_, _, straight := line_steps(w.a, w.b)
-		testing.expectf(t, straight, "wall %v isn't straight", w, loc = loc)
-		testing.expectf(t, !wall_passes_through(w, g.base), "wall %v runs through the base", w, loc = loc)
-		for tw in g.towers {
-			testing.expectf(t, !wall_passes_through(w, tw.vert), "wall %v runs over tower at %v", w, tw.vert, loc = loc)
-		}
-		for v in base_corners() {
-			testing.expectf(t, !wall_passes_through(w, v), "wall %v runs over base corner %v", w, v, loc = loc)
-		}
+		testing.expectf(t, hex_dist(w.b - w.a) == 1, "wall %v is longer than one edge", w, loc = loc)
+		testing.expectf(t, !is_border_edge(w.a, w.b), "wall %v is on the border", w, loc = loc)
+		testing.expectf(t, !is_base_side(w.a, w.b), "wall %v is on a side of the base", w, loc = loc)
+		testing.expect_value(t, wall_index(w.a, w.b), wall_index(w.b, w.a), loc = loc)
+	}
+	for tw in g.towers {
+		testing.expectf(t, tw.vert != g.base && !is_base_corner(tw.vert), "node on the base at %v", tw.vert, loc = loc)
 	}
 
 	if route_ok {
@@ -170,6 +213,28 @@ expect_layout_consistent :: proc(t: ^testing.T, loc := #caller_location) {
 		if dist_at(c) <= 0 {continue}
 		_, ok := next_step(c, {1, 0})
 		testing.expectf(t, ok, "cell %v is reachable but has no step toward the base", c, loc = loc)
+	}
+}
+
+// Built by the rules, nodes and walls branch out from the base: one wall per
+// node, every node joined back to the base, and no more nodes than allowed.
+expect_nodes_branch_from_base :: proc(t: ^testing.T, loc := #caller_location) {
+	testing.expect_value(t, len(g.walls), len(g.towers), loc = loc)
+	testing.expectf(t, len(g.towers) <= g.node_cap, "%d nodes but only %d allowed", len(g.towers), g.node_cap, loc = loc)
+	joined := make(map[[2]int]bool, context.temp_allocator)
+	for v in base_corners() {joined[v] = true}
+	for grew := true; grew; {
+		grew = false
+		for w in g.walls {
+			if joined[w.a] != joined[w.b] {
+				joined[w.a] = true
+				joined[w.b] = true
+				grew = true
+			}
+		}
+	}
+	for tw in g.towers {
+		testing.expectf(t, joined[tw.vert], "node at %v isn't joined to the base", tw.vert, loc = loc)
 	}
 }
 
@@ -261,25 +326,19 @@ open_board_route :: proc(t: ^testing.T) {
 	testing.expect(t, can_start_wave())
 }
 
+
 @(test)
 walls_block_both_sides :: proc(t: ^testing.T) {
 	setup()
 	defer teardown()
 
-	// One wall in each of the three directions an edge can run.
-	lines := [3][2][2]int{{{-3, -2}, {2, -2}}, {{3, -4}, {3, -1}}, {{-2, 0}, {-5, 3}}}
-	for l in lines {
-		testing.expect(t, build(l[0]))
-		testing.expect(t, build(l[1]))
-		testing.expect(t, make_walls(l[0], l[1]))
-	}
+	// A wall in each of the three directions an edge can run.
+	edges := [3][2][2]int{{{-3, -2}, {-2, -2}}, {{3, -4}, {3, -3}}, {{-2, 0}, {-3, 1}}}
+	for e in edges {lay_wall(t, e[0], e[1])}
 	testing.expect_value(t, len(g.walls), 3)
 	for w in g.walls {
-		step, n, _ := line_steps(w.a, w.b)
-		for k in 0 ..< n {
-			a := w.a + step * k
-			testing.expectf(t, !crossable(t, a, a + step), "edge %v-%v under a wall is open", a, a + step)
-		}
+		step := w.b - w.a
+		testing.expectf(t, !crossable(t, w.a, w.b), "edge %v-%v under a wall is open", w.a, w.b)
 		// Just past either end is open.
 		testing.expect(t, crossable(t, w.b, w.b + step))
 		testing.expect(t, crossable(t, w.a - step, w.a))
@@ -298,16 +357,15 @@ full_wall_blocks_route :: proc(t: ^testing.T) {
 	defer teardown()
 
 	// Corner to corner through the middle: the entrance is above, the base below.
-	testing.expect(t, build({Q_LO, 0}))
-	testing.expect(t, build({Q_HI, 0}))
-	testing.expect(t, make_walls({Q_LO, 0}, {Q_HI, 0}))
+	lay_wall(t, {Q_LO, 0}, {Q_HI, 0})
 	testing.expect(t, !route_ok)
 	testing.expect_value(t, dist_at(g.entrance.cell), -1)
 	testing.expect(t, !can_start_wave())
 	start_wave()
 	testing.expect(t, !g.wave_active, "a blocked board must not start a wave")
 
-	remove_wall(wall_index({Q_LO, 0}, {Q_HI, 0}))
+	unordered_remove(&g.walls, wall_index({0, 0}, {1, 0}))
+	recompute_flow()
 	expect_valid_route(t)
 	testing.expect(t, can_start_wave())
 }
@@ -318,9 +376,7 @@ route_detours_through_gap :: proc(t: ^testing.T) {
 	defer teardown()
 
 	// Across the middle row, leaving one edge open at the right-hand corner.
-	testing.expect(t, build({Q_LO, 0}))
-	testing.expect(t, build({Q_HI - 1, 0}))
-	testing.expect(t, make_walls({Q_LO, 0}, {Q_HI - 1, 0}))
+	lay_wall(t, {Q_LO, 0}, {Q_HI - 1, 0})
 
 	expect_valid_route(t)
 	gap := edge_cells({Q_HI - 1, 0}, {Q_HI, 0})
@@ -356,14 +412,13 @@ entrance_on_border_and_base_inside :: proc(t: ^testing.T) {
 	}
 }
 
+
 @(test)
 enemies_walk_the_route :: proc(t: ^testing.T) {
 	setup()
 	defer teardown()
 
-	testing.expect(t, build({Q_LO, 0}))
-	testing.expect(t, build({Q_HI - 1, 0}))
-	testing.expect(t, make_walls({Q_LO, 0}, {Q_HI - 1, 0}))
+	lay_wall(t, {Q_LO, 0}, {Q_HI - 1, 0})
 	expect_valid_route(t)
 
 	spawn_enemy(.Triangle)
@@ -393,146 +448,188 @@ random_layouts_stay_consistent :: proc(t: ^testing.T) {
 		clear(&g.towers)
 		clear(&g.walls)
 		g.money = 100_000
+		g.node_cap = 10 + rand.int_max(60)
 		roll_map()
 		recompute_flow()
 
-		for _ in 0 ..< 20 {
-			build(all_verts[rand.int_max(len(all_verts))])
-		}
-		// Walls from a random post to a new or existing post in line with it.
+		// Nodes put down next to a random node, with the pointer a little
+		// off the spot. Many land where they can't go.
 		corners := base_corners()
 		dirs := HEX_DIRS
-		for _ in 0 ..< 30 {
-			a: [2]int
-			if rand.int_max(4) == 0 {
-				a = corners[rand.int_max(6)]
-			} else {
-				a = g.towers[rand.int_max(len(g.towers))].vert
+		for _ in 0 ..< 150 {
+			from := corners[rand.int_max(6)]
+			if len(g.towers) > 0 && rand.int_max(5) > 0 {from = g.towers[rand.int_max(len(g.towers))].vert}
+			v := from + dirs[rand.int_max(6)]
+			off := rl.Vector2Rotate({TRI * 0.4 * rand.float32(), 0}, rand.float32() * 6.3)
+			before := len(g.walls)
+			if place_node_near(vertex_pos(v) + off) {
+				testing.expect_value(t, len(g.walls), before + 1)
+				testing.expect(t, wall_index(v, g.walls[before].a) >= 0 || wall_index(v, g.walls[before].b) >= 0)
 			}
-			b := a + dirs[rand.int_max(6)] * (1 + rand.int_max(2 * HEX_N))
-			build(b)
-			make_walls(a, b)
 		}
 		expect_layout_consistent(t)
+		expect_nodes_branch_from_base(t)
 		if !route_ok {blocked_layouts += 1}
 
-		// Selling towers takes their walls with them.
-		for _ in 0 ..< 5 {
-			g.selected = rand.int_max(len(g.towers))
-			sell_selected()
+		// Towers on some, then take some away again.
+		kinds := TOWER_KINDS
+		for _ in 0 ..< 10 {
+			if len(g.towers) == 0 {break}
+			build_tower(rand.int_max(len(g.towers)), kinds[rand.int_max(3)])
+		}
+		for _ in 0 ..< 40 {
+			if len(g.towers) == 0 {break}
+			i := rand.int_max(len(g.towers))
+			if g.towers[i].kind != .Node && rand.int_max(2) == 0 {sell_tower(i)}
+			removable := can_remove_node(i)
+			testing.expect_value(t, remove_node(i), removable)
 		}
 		expect_layout_consistent(t)
+		expect_nodes_branch_from_base(t)
 	}
 	// Make sure the generator actually exercises both cases.
 	testing.expectf(t, blocked_layouts > 0 && blocked_layouts < 300, "%d of 300 layouts were blocked", blocked_layouts)
 }
 
-// --- Walls -------------------------------------------------------------------
+// --- Nodes and walls ---------------------------------------------------------
 
 @(test)
-wall_rules :: proc(t: ^testing.T) {
+nodes_start_at_two_and_grow_each_wave :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 30 * time.Second)
 	setup()
 	defer teardown()
-
-	for v in ([][2]int{{-2, -2}, {0, -1}, {0, -6}, {3, -6}, {Q_LO, 0}, {Q_LO, 3}, {1, -6}, {1, -3}}) {
-		testing.expect(t, build(v))
-	}
-	testing.expect(t, !make_walls({-2, -2}, {0, -1}), "not on one line")
-	testing.expect(t, !make_walls({-2, -2}, {-2, -2}), "same tower")
-	testing.expect(t, !make_walls({0, -6}, {3, -6}), "along the top border")
-	testing.expect(t, !make_walls({Q_LO, 0}, {Q_LO, 3}), "along a slanted border")
-	testing.expect(t, !make_walls({-2, -2}, {-2, 1}), "no post at one end")
-	testing.expect_value(t, len(g.walls), 0)
-
-	// Touching the border at one end is fine, and ends are stored low-to-high.
-	testing.expect(t, make_walls({1, -3}, {1, -6}))
-	testing.expect_value(t, g.walls[0], Wall{{1, -6}, {1, -3}})
-	testing.expect(t, !make_walls({1, -6}, {1, -3}), "duplicate")
-	testing.expect_value(t, len(g.walls), 1)
-
-	// No walls through the middle of the base.
-	testing.expect(t, !make_walls({0, 3}, {-2, 3}), "across the base")
-	testing.expect(t, build({-1, 0}))
-	testing.expect(t, build({-1, 6}))
-	testing.expect(t, !make_walls({-1, 0}, {-1, 6}), "through the base")
-
-	// No building during a wave.
-	g.wave_active = true
-	testing.expect(t, !make_walls({0, -1}, {0, -6}))
-	testing.expect(t, !build({2, 2}))
-	g.wave_active = false
-	testing.expect(t, make_walls({0, -1}, {0, -6}))
-}
-
-@(test)
-wall_across_towers_is_split :: proc(t: ^testing.T) {
-	setup()
-	defer teardown()
-
-	// Down-left diagonal through three towers.
-	for v in ([][2]int{{4, -4}, {2, -2}, {0, 0}}) {testing.expect(t, build(v))}
-	testing.expect(t, make_walls({0, 0}, {4, -4}))
-	testing.expect_value(t, len(g.walls), 2)
-	testing.expect(t, wall_index({4, -4}, {2, -2}) >= 0)
-	testing.expect(t, wall_index({2, -2}, {0, 0}) >= 0)
-	expect_layout_consistent(t)
-}
-
-@(test)
-tower_on_wall_splits_it :: proc(t: ^testing.T) {
-	setup()
-	defer teardown()
-
-	testing.expect(t, build({3, -5}))
-	testing.expect(t, build({3, -1}))
-	testing.expect(t, make_walls({3, -5}, {3, -1}))
-	blocked_before := blocked
-
-	testing.expect(t, build({3, -3}))
-	testing.expect_value(t, len(g.walls), 2)
-	testing.expect(t, wall_index({3, -5}, {3, -3}) >= 0)
-	testing.expect(t, wall_index({3, -3}, {3, -1}) >= 0)
+	reset_game()
+	g.entrance, g.base, g.base_door = TOP_ENTRANCE, TEST_BASE, TEST_DOOR
 	recompute_flow()
-	testing.expect(t, blocked == blocked_before, "splitting a wall must not change what it blocks")
-	expect_layout_consistent(t)
+
+	testing.expect_value(t, g.node_cap, NODES_START)
+	testing.expect_value(t, nodes_left(), 2)
+	testing.expect(t, chain({0, 2}, {0, -1}, 2))
+	testing.expect_value(t, nodes_left(), 0)
+	testing.expect(t, !place_node({0, 0} + {0, -1}, {0, 0}), "out of nodes")
+	testing.expect(t, !node_spot({1, 2}))
+
+	// Turning one into a tower doesn't give it back; removing it does.
+	g.money = 1000
+	testing.expect(t, build_tower(0, .Pulse))
+	testing.expect_value(t, nodes_left(), 0)
+	testing.expect(t, remove_node(1))
+	testing.expect_value(t, nodes_left(), 1)
+
+	// Surviving a wave adds two.
+	testing.expect(t, play_wave(t), "wave 1 should finish")
+	testing.expect_value(t, g.state, Game_State.Playing)
+	testing.expect_value(t, g.node_cap, NODES_START + NODES_PER_WAVE)
+	testing.expect_value(t, nodes_left(), 3)
 }
 
 @(test)
-selling_removes_only_attached_walls :: proc(t: ^testing.T) {
+nodes_go_next_to_other_nodes :: proc(t: ^testing.T) {
 	setup()
 	defer teardown()
 
-	a, b, c, d := [2]int{-3, -3}, [2]int{0, -3}, [2]int{3, -3}, [2]int{0, 0}
-	for v in ([][2]int{a, b, c, d}) {testing.expect(t, build(v))}
-	testing.expect(t, make_walls(a, c)) // split into a-b and b-c
-	testing.expect(t, make_walls(b, d))
-	testing.expect_value(t, len(g.walls), 3)
+	// Not touching anything yet.
+	testing.expect(t, !node_spot({4, -3}))
+	testing.expect(t, !place_node({4, -3}, {3, -3}))
+	// Next to a corner of the base, and then next to that.
+	testing.expect(t, place_node({1, 2}, {0, 2}))
+	testing.expect(t, place_node({2, 1}, {1, 2}))
+	testing.expect(t, node_spot({3, 1}))
+	testing.expect_value(t, len(g.walls), 2)
+	expect_nodes_branch_from_base(t)
+
+	// Not on a spot that's taken, the base, or off the board.
+	testing.expect(t, !node_spot({1, 2}), "taken")
+	for v in base_corners() {testing.expect(t, !node_spot(v), "on a corner of the base")}
+	testing.expect(t, !can_place_node(g.base))
+	testing.expect(t, !place_node({Q_HI + 1, 0}, {Q_HI, 0}))
+	// The anchor has to be a neighbouring node.
+	testing.expect(t, !place_node({3, 0}, {1, 2}), "not neighbours")
+	testing.expect(t, !place_node({3, 0}, {2, 0}), "no node there")
 
 	// Not during a wave.
 	g.wave_active = true
-	g.selected = tower_at(c)
-	sell_selected()
-	testing.expect(t, tower_at(c) >= 0, "selling is locked during a wave")
+	testing.expect(t, !node_spot({3, 1}))
 	g.wave_active = false
 
-	money := g.money
-	g.selected = tower_at(c)
-	sell_selected()
-	testing.expect_value(t, tower_at(c), -1)
-	testing.expect_value(t, g.money, money + int(f32(tower_cost(.Pulse)) * 0.7))
-	testing.expect_value(t, len(g.walls), 2)
-	testing.expect(t, wall_index(a, b) >= 0)
-	testing.expect(t, wall_index(b, d) >= 0)
-	for x in 0 ..< 3 {
-		testing.expectf(t, crossable(t, {x, -3}, {x + 1, -3}), "edge from (%d,-3) is still walled", x)
+	// Walls never run along the border: a node on the border can only join
+	// one inside it.
+	testing.expect(t, chain({0, 2}, {1, -1}, 1))
+	testing.expect(t, chain({1, 1}, {0, -1}, 7))
+	testing.expect_value(t, border_dist({1, -6}), 0)
+	testing.expect(t, !node_spot({0, -6}), "only joins (1,-6), along the border")
+	testing.expect(t, node_spot({2, -6}), "joins (1,-5), across the inside")
+	expect_layout_consistent(t)
+}
+
+@(test)
+new_node_walls_to_the_nearest_neighbour :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	// (0,1) has two corners of the base next to it: (0,2) down and to the
+	// right, (-1,2) down and to the left.
+	v := [2]int{0, 1}
+	for d, side in ([]f32{12, -12}) {
+		p := vertex_pos(v) + {d, 4}
+		anchor, ok := node_anchor(v, p)
+		testing.expect(t, ok)
+		want := side == 0 ? [2]int{0, 2} : [2]int{-1, 2}
+		testing.expect_value(t, anchor, want)
 	}
+
+	testing.expect(t, place_node_near(vertex_pos(v) + {12, 4}))
+	testing.expect_value(t, len(g.walls), 1)
+	testing.expect(t, wall_index(v, {0, 2}) >= 0)
+	testing.expect(t, !crossable(t, v, {0, 2}))
+	testing.expect(t, crossable(t, v, {-1, 2}), "only one wall per node")
+
+	// Off the spot towards a neighbour that isn't a node, it still joins the
+	// only node next to it: (1,3)'s is the corner (0,3).
+	testing.expect(t, place_node_near(vertex_pos({1, 3}) + {12, 0}))
+	testing.expect(t, wall_index({1, 3}, {0, 3}) >= 0)
+	expect_nodes_branch_from_base(t)
+}
+
+@(test)
+only_the_ends_of_branches_come_off :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	// A line of three up from the base, and a fork off the middle one.
+	a, b, c, fork := [2]int{0, 1}, [2]int{0, 0}, [2]int{0, -1}, [2]int{1, -1}
+	testing.expect(t, chain({0, 2}, {0, -1}, 3))
+	testing.expect(t, place_node(fork, b))
+	testing.expect(t, !can_remove_node(tower_at(a)))
+	testing.expect(t, !can_remove_node(tower_at(b)), "two hang off it")
+	testing.expect(t, can_remove_node(tower_at(c)))
+
+	// Not during a wave.
+	g.wave_active = true
+	testing.expect(t, !remove_node(tower_at(c)))
+	g.wave_active = false
+
+	testing.expect(t, remove_node(tower_at(c)))
+	testing.expect(t, !can_remove_node(tower_at(b)), "the fork still hangs off it")
+	testing.expect(t, remove_node(tower_at(fork)))
+	testing.expect(t, can_remove_node(tower_at(b)))
+	testing.expect_value(t, len(g.walls), 2)
+	testing.expect(t, crossable(t, b, c))
+	testing.expect(t, crossable(t, b, fork))
+	expect_nodes_branch_from_base(t)
+
+	// A tower has to be sold first.
+	testing.expect(t, build_tower(tower_at(b), .Frost))
+	testing.expect(t, !can_remove_node(tower_at(b)))
+	testing.expect(t, sell_tower(tower_at(b)))
+	testing.expect(t, remove_node(tower_at(b)))
 	expect_layout_consistent(t)
 }
 
 // --- Base --------------------------------------------------------------------
 
 @(test)
-base_corners_are_wall_posts :: proc(t: ^testing.T) {
+base_corners_are_nodes :: proc(t: ^testing.T) {
 	setup()
 	defer teardown()
 
@@ -540,27 +637,16 @@ base_corners_are_wall_posts :: proc(t: ^testing.T) {
 	// walled again.
 	for i in 0 ..< 6 {
 		a, b := base_side(i)
+		testing.expect(t, is_post(a))
 		testing.expectf(t, crossable(t, a, b) == (i == g.base_door), "side %d of the base", i)
-		testing.expectf(t, !make_walls(a, b), "wall along side %d of the base", i)
+		testing.expectf(t, !can_make_wall(a, b), "wall along side %d of the base", i)
 	}
-
-	// From a tower to a corner.
-	testing.expect(t, build({0, -1}))
-	testing.expect(t, make_walls({0, -1}, {0, 2}))
-	testing.expect(t, !make_walls({0, -1}, {0, 1}), "no post at (0,1)")
-
-	// A wall dragged from a tower past two corners is split at each, and
-	// leaves out the base's side between them.
-	testing.expect(t, build({0, 5}))
-	testing.expect(t, make_walls({0, -1}, {0, 5}))
-	testing.expect(t, wall_index({0, 3}, {0, 5}) >= 0)
-	testing.expect(t, wall_index({0, 2}, {0, 3}) < 0)
-	testing.expect(t, wall_index({0, -1}, {0, 5}) < 0)
-	testing.expect_value(t, len(g.walls), 2)
-
-	// The middle of the base takes no tower.
-	testing.expect(t, !build(g.base))
-	testing.expect(t, build({-2, 3}))
+	// Every spot round the base can take a node joined to it, but none
+	// inside.
+	for v in all_verts {
+		next_to_base := hex_dist(v - g.base) == 2
+		testing.expectf(t, node_spot(v) == next_to_base, "node spot %v", v)
+	}
 	expect_layout_consistent(t)
 }
 
@@ -573,63 +659,21 @@ walling_in_the_base_blocks_the_route :: proc(t: ^testing.T) {
 	expect_valid_route(t)
 	testing.expect_value(t, route[len(route) - 1], base_door_cell())
 
-	// A wall along the line of the door leaves the door open.
+	// A branch down from each end of the door, to the bottom of the board,
+	// shuts it off from the rest of the board.
 	a, b := base_side(g.base_door)
-	testing.expect(t, build({1, 4}))
-	testing.expect(t, build({-4, 4}))
-	testing.expect(t, make_walls({1, 4}, {-4, 4}))
-	testing.expect(t, crossable(t, a, b))
+	testing.expect(t, chain(a, {0, 1}, 1))
 	expect_valid_route(t)
-
-	// Shutting the triangle outside the door does block the route.
-	out := a + b - g.base
-	testing.expect(t, build(out))
-	testing.expect(t, make_walls(a, out))
-	testing.expect(t, make_walls(b, out))
+	testing.expect(t, chain(a + {0, 1}, {0, 1}, 1))
+	testing.expect(t, chain(b, {-1, 1}, 2))
 	testing.expect(t, !route_ok)
 	testing.expect(t, !can_start_wave())
-}
-
-@(test)
-towers_on_base_corners_keep_their_walls :: proc(t: ^testing.T) {
-	setup()
-	defer teardown()
-
-	testing.expect(t, build({0, 3}))
-	testing.expect(t, build({0, 5}))
-	testing.expect(t, make_walls({0, 3}, {0, 5}))
-	testing.expect(t, build({0, 0}))
-	testing.expect(t, make_walls({0, 0}, {0, 2}))
-	testing.expect_value(t, len(g.walls), 2)
-
-	// The corner still holds the walls up once its tower is gone.
-	g.selected = tower_at({0, 3})
-	sell_selected()
-	testing.expect_value(t, tower_at({0, 3}), -1)
-	testing.expect_value(t, len(g.walls), 2)
-	testing.expect(t, !crossable(t, {0, 3}, {0, 4}), "the wall still blocks")
-
-	// Selling the tower at the other end does take its wall.
-	g.selected = tower_at({0, 5})
-	sell_selected()
-	testing.expect_value(t, len(g.walls), 1)
-	testing.expect(t, wall_index({0, 0}, {0, 2}) >= 0)
 	expect_layout_consistent(t)
-}
+	expect_nodes_branch_from_base(t)
 
-@(test)
-drag_from_an_empty_base_corner_builds_a_wall :: proc(t: ^testing.T) {
-	setup()
-	defer teardown()
-
-	testing.expect(t, build({0, -1}))
-	drag(spot({0, 2}), spot({0, -1}))
-	testing.expect(t, wall_index({0, -1}, {0, 2}) >= 0)
-
-	// Tapping an empty corner selects nothing.
-	tap(spot({-2, 3}))
-	testing.expect_value(t, g.selected, -1)
-	testing.expect(t, g.wall_sel == nil)
+	// Taking the end of one off opens it again.
+	testing.expect(t, remove_node(tower_at(b + {-2, 2})))
+	expect_valid_route(t)
 }
 
 @(test)
@@ -650,32 +694,61 @@ enemy_reaching_the_base_costs_a_life :: proc(t: ^testing.T) {
 // --- Economy and rules -------------------------------------------------------
 
 @(test)
-buying_and_upgrading :: proc(t: ^testing.T) {
+towers_are_built_on_nodes :: proc(t: ^testing.T) {
 	setup(money = 100)
 	defer teardown()
 
-	testing.expect(t, build({2, -2}))
+	testing.expect(t, place_node({0, 1}, {0, 2}))
+	testing.expect(t, place_node({1, 0}, {0, 1}))
+	i := tower_at({0, 1})
+	testing.expect(t, build_tower(i, .Pulse))
 	testing.expect_value(t, g.money, 50)
-	testing.expect(t, !build({2, -2}), "vertex already taken")
-	testing.expect(t, !build({Q_HI + 1, 0}), "off the board")
-	testing.expect(t, !build({6, 4}), "off the board past a slanted edge")
-	testing.expect(t, !build({1, -1}, .Cannon), "can't afford")
+	testing.expect(t, !build_tower(i, .Frost), "already a tower")
+	testing.expect(t, !build_tower(tower_at({1, 0}), .Cannon), "can't afford")
+	testing.expect(t, !build_tower(-1, .Pulse))
 	testing.expect_value(t, g.money, 50)
 
-	g.selected = tower_at({2, -2})
-	testing.expect_value(t, upgrade_cost(g.towers[g.selected]), 40)
+	g.selected = i
+	testing.expect_value(t, upgrade_cost(g.towers[i]), 40)
 	upgrade_selected()
-	testing.expect_value(t, g.towers[g.selected].level, 2)
+	testing.expect_value(t, g.towers[i].level, 2)
 	testing.expect_value(t, g.money, 10)
 	upgrade_selected() // costs 80, can't afford
-	testing.expect_value(t, g.towers[g.selected].level, 2)
+	testing.expect_value(t, g.towers[i].level, 2)
 
 	g.money = 1000
 	upgrade_selected()
-	testing.expect_value(t, g.towers[g.selected].level, 3)
+	testing.expect_value(t, g.towers[i].level, 3)
 	upgrade_selected() // already max level
-	testing.expect_value(t, g.towers[g.selected].level, 3)
-	testing.expect_value(t, g.towers[g.selected].spent, 50 + 40 + 80)
+	testing.expect_value(t, g.towers[i].level, 3)
+	testing.expect_value(t, g.towers[i].spent, 50 + 40 + 80)
+
+	// Nodes don't upgrade.
+	g.selected = tower_at({1, 0})
+	money := g.money
+	upgrade_selected()
+	testing.expect_value(t, g.money, money)
+	testing.expect_value(t, g.towers[g.selected].kind, Tower_Kind.Node)
+
+	// Building and selling are locked during a wave.
+	g.wave_active = true
+	testing.expect(t, !build_tower(tower_at({1, 0}), .Pulse))
+	testing.expect(t, !sell_tower(i))
+	g.wave_active = false
+
+	// Selling gives back 70% and leaves the node, walls and all.
+	testing.expect(t, sell_tower(i))
+	testing.expect_value(t, g.money, money + int(f32(50 + 40 + 80) * 0.7))
+	testing.expect_value(t, g.towers[i].kind, Tower_Kind.Node)
+	testing.expect_value(t, len(g.walls), 2)
+	testing.expect(t, !crossable(t, {0, 1}, {0, 2}))
+	testing.expect(t, !sell_tower(i), "nothing left to sell")
+
+	// Nodes never shoot.
+	spawn_enemy(.Square)
+	g.enemies[0].pos = vertex_pos({1, 0})
+	update_towers(1)
+	testing.expect_value(t, len(g.projectiles), 0)
 }
 
 @(test)
@@ -746,6 +819,7 @@ first_wave_every_enemy_dies_or_leaks :: proc(t: ^testing.T) {
 	testing.expect_value(t, killed + leaked, 9)
 }
 
+
 @(test)
 strong_maze_survives_ten_waves :: proc(t: ^testing.T) {
 	testing.set_fail_timeout(t, 60 * time.Second)
@@ -754,12 +828,9 @@ strong_maze_survives_ten_waves :: proc(t: ^testing.T) {
 
 	// Three rows of wall with gaps at alternating ends make a zig-zag down
 	// from the entrance to the base.
-	rows := [3][2][2]int{{{-3, -4}, {Q_HI, -4}}, {{-6, -2}, {Q_HI - 1, -2}}, {{Q_LO + 1, 0}, {Q_HI, 0}}}
-	for row in rows {
-		testing.expect(t, build(row[0]))
-		testing.expect(t, build(row[1]))
-		testing.expect(t, make_walls(row[0], row[1]))
-	}
+	lay_wall(t, {-3, -4}, {Q_HI, -4})
+	lay_wall(t, {-6, -2}, {Q_HI - 1, -2})
+	lay_wall(t, {Q_LO + 1, 0}, {Q_HI, 0})
 	expect_valid_route(t)
 
 	// Fully upgraded towers in every lane.
@@ -818,49 +889,47 @@ view_fits_and_centres_the_game :: proc(t: ^testing.T) {
 	testing.expect(t, compact())
 }
 
-// Taps the SHOP button to open the tower list.
-open_shop :: proc(t: ^testing.T, loc := #caller_location) {
-	tap(rect_center(shop_button_rect()))
-	testing.expect_value(t, g.menu, Menu.Shop, loc = loc)
+node_button :: proc() -> Vec2 {
+	return rect_center(node_button_rect())
 }
 
 @(test)
-drag_from_shop_builds_where_released :: proc(t: ^testing.T) {
+drag_off_the_node_button_places_where_released :: proc(t: ^testing.T) {
 	setup()
 	defer teardown()
 
-	money := g.money
-	open_shop(t)
-	drag(shop_center(.Frost), spot({1, -2}) + {6, -5}) // near enough to snap
+	// Slightly right of (0,1), so it joins the corner down to the right.
+	drag(node_button(), spot({0, 1}) + {10, 2})
 	testing.expect_value(t, len(g.towers), 1)
-	testing.expect_value(t, g.towers[0].kind, Tower_Kind.Frost)
-	testing.expect_value(t, g.towers[0].vert, [2]int{1, -2})
-	testing.expect_value(t, g.money, money - tower_cost(.Frost))
-	testing.expect(t, !g.placing, "one drag builds one tower")
-	testing.expect_value(t, g.menu, Menu.None)
+	testing.expect_value(t, g.towers[0].kind, Tower_Kind.Node)
+	testing.expect_value(t, g.towers[0].vert, [2]int{0, 1})
+	testing.expect(t, wall_index({0, 1}, {0, 2}) >= 0)
+	testing.expect(t, !g.placing, "one drag places one node")
 }
 
 @(test)
-tap_shop_then_board_builds :: proc(t: ^testing.T) {
-	setup()
+tap_node_button_then_board_places :: proc(t: ^testing.T) {
+	setup(nodes = 3)
 	defer teardown()
 
-	open_shop(t)
-	tap(shop_center(.Cannon))
-	testing.expect(t, g.placing, "tapping a tower gets ready to place it")
-	testing.expect_value(t, g.menu, Menu.None)
+	tap(node_button())
+	testing.expect(t, g.placing, "tapping the button gets ready to place a node")
 	testing.expect_value(t, len(g.towers), 0)
-	tap(spot({2, -3}))
-	testing.expect_value(t, tower_at({2, -3}), 0)
+	tap(spot({0, 1}))
+	testing.expect_value(t, tower_at({0, 1}), 0)
 	testing.expect(t, !g.placing)
 
-	// Shift (desktop) keeps placing the same tower.
-	open_shop(t)
-	tap(shop_center(.Pulse))
-	pointer_pressed(spot({3, -3}))
-	pointer_released(spot({3, -3}), keep_placing = true)
-	testing.expect(t, tower_at({3, -3}) >= 0)
+	// Shift (desktop) keeps placing, until the nodes run out.
+	tap(node_button())
+	pointer_pressed(spot({0, 0}))
+	pointer_released(spot({0, 0}), keep_placing = true)
+	testing.expect(t, tower_at({0, 0}) >= 0)
 	testing.expect(t, g.placing)
+	pointer_pressed(spot({0, -1}))
+	pointer_released(spot({0, -1}), keep_placing = true)
+	testing.expect(t, tower_at({0, -1}) >= 0)
+	testing.expect(t, !g.placing, "no nodes left")
+	expect_nodes_branch_from_base(t)
 }
 
 @(test)
@@ -868,56 +937,45 @@ placing_cancels :: proc(t: ^testing.T) {
 	setup()
 	defer teardown()
 
-	// While placing, the SHOP button reads CANCEL.
-	open_shop(t)
-	tap(shop_center(.Pulse))
-	tap(rect_center(shop_button_rect()))
+	// While placing, the NODE button reads CANCEL.
+	tap(node_button())
+	tap(node_button())
 	testing.expect(t, !g.placing)
-	testing.expect_value(t, g.menu, Menu.None)
 
-	// Tapping outside the list closes it without doing anything else.
-	open_shop(t)
-	tap(spot({0, 0}))
-	testing.expect_value(t, g.menu, Menu.None)
+	// Letting go of a drag on another button.
+	drag(node_button(), rect_center(start_rect()))
 	testing.expect(t, !g.placing)
 	testing.expect_value(t, len(g.towers), 0)
+	testing.expect(t, !g.wave_active, "dropping a node on START doesn't start the wave")
 
-	// Tapping SHOP again closes it too.
-	open_shop(t)
-	tap(rect_center(shop_button_rect()))
-	testing.expect_value(t, g.menu, Menu.None)
-
-	// Letting go of a drag on a button.
-	open_shop(t)
-	drag(shop_center(.Pulse), rect_center(start_rect()))
-	testing.expect(t, !g.placing)
+	// A spot that can't take a node keeps placing, to try somewhere else.
+	drag(node_button(), spot({4, -3}))
 	testing.expect_value(t, len(g.towers), 0)
-	testing.expect(t, !g.wave_active, "dropping a tower on START doesn't start the wave")
-
-	// A spot that can't be built on keeps placing, to try somewhere else.
-	testing.expect(t, build({-3, -1}))
-	open_shop(t)
-	drag(shop_center(.Pulse), spot({-3, -1}))
-	testing.expect_value(t, len(g.towers), 1)
 	testing.expect(t, g.placing)
+	tap(spot({1, 2}))
+	testing.expect_value(t, len(g.towers), 1)
 }
 
 @(test)
-shop_is_locked_during_a_wave :: proc(t: ^testing.T) {
+node_button_is_locked_during_a_wave_and_when_out :: proc(t: ^testing.T) {
 	setup()
 	defer teardown()
 
 	tap(rect_center(start_rect()))
 	testing.expect(t, g.wave_active, "the START button starts a wave")
-	tap(rect_center(shop_button_rect()))
-	testing.expect_value(t, g.menu, Menu.None)
+	tap(node_button())
 	testing.expect(t, !g.placing)
 
-	// Starting a wave closes the list if it's open.
+	// Starting a wave puts down a node being placed.
 	g.wave_active = false
-	open_shop(t)
+	tap(node_button())
 	start_wave()
-	testing.expect_value(t, g.menu, Menu.None)
+	testing.expect(t, !g.placing)
+
+	g.wave_active = false
+	g.node_cap = 0
+	tap(node_button())
+	testing.expect(t, !g.placing)
 }
 
 @(test)
@@ -995,35 +1053,61 @@ help_and_settings_pause_the_game :: proc(t: ^testing.T) {
 	testing.expect(t, !feedback_shown())
 }
 
+
 @(test)
-tower_popup_upgrades_and_sells :: proc(t: ^testing.T) {
+node_popup_builds_and_removes :: proc(t: ^testing.T) {
 	setup()
 	defer teardown()
 
-	testing.expect(t, build({5, -1}))
-	tap(spot({5, -1}))
+	testing.expect(t, place_node({1, 1}, {0, 2}))
+	tap(spot({1, 1}))
 	testing.expect_value(t, g.selected, 0)
+
+	// Build a tower: the popup turns into the tower's.
+	money := g.money
+	tap(rect_center(build_rect(.Frost)))
+	testing.expect_value(t, g.towers[0].kind, Tower_Kind.Frost)
+	testing.expect_value(t, g.money, money - tower_cost(.Frost))
+	testing.expect(t, g.selected == 0, "tapping the popup keeps the tower selected")
 
 	tap(rect_center(upgrade_rect()))
 	testing.expect_value(t, g.towers[0].level, 2)
-	testing.expect(t, g.selected == 0, "tapping the popup keeps the tower selected")
 
+	// Selling leaves the node, still selected.
 	tap(rect_center(sell_rect()))
+	testing.expect_value(t, len(g.towers), 1)
+	testing.expect_value(t, g.towers[0].kind, Tower_Kind.Node)
+	testing.expect_value(t, g.selected, 0)
+
+	tap(rect_center(remove_rect()))
 	testing.expect_value(t, len(g.towers), 0)
+	testing.expect_value(t, len(g.walls), 0)
 	testing.expect_value(t, g.selected, -1)
 
-	// Wherever the tower is, the popup stays on screen and off the tower.
-	testing.expect(t, build({0, 0}))
+	// Tapping a corner of the base selects nothing.
+	tap(spot({-2, 3}))
+	testing.expect_value(t, g.selected, -1)
+
+	// Wherever it is, the popup stays on screen and off its node, for a node
+	// and for a tower.
+	testing.expect(t, place_node({1, 1}, {0, 2}))
 	g.selected = 0
-	for compact_screen in ([]bool{false, true}) {
-		view.dpr = compact_screen ? 4 : 1
-		for v in all_verts {
-			g.towers[0].vert = v
-			r := popup_rect()
-			testing.expectf(t, r.x >= 0 && r.y >= 0 && r.x + r.width <= SCREEN_W && r.y + r.height <= SCREEN_H, "popup for %v is off screen", v)
-			p := spot(v)
-			nearest := Vec2{clamp(p.x, r.x, r.x + r.width), clamp(p.y, r.y, r.y + r.height)}
-			testing.expectf(t, rl.Vector2Distance(p, nearest) > 24, "popup covers its tower at %v", v)
+	for kind in ([]Tower_Kind{.Node, .Pulse}) {
+		g.towers[0].kind = kind
+		for compact_screen in ([]bool{false, true}) {
+			view.dpr = compact_screen ? 4 : 1
+			for v in all_verts {
+				g.towers[0].vert = v
+				r := popup_rect()
+				testing.expectf(t, r.x >= 0 && r.y >= 0 && r.x + r.width <= SCREEN_W && r.y + r.height <= SCREEN_H, "popup for %v is off screen", v)
+				p := spot(v)
+				nearest := Vec2{clamp(p.x, r.x, r.x + r.width), clamp(p.y, r.y, r.y + r.height)}
+				testing.expectf(t, rl.Vector2Distance(p, nearest) > 24, "popup covers its node at %v", v)
+				if kind == .Node {
+					last := remove_rect()
+					testing.expect(t, last.y + last.height <= r.y + r.height, "REMOVE fits in the popup")
+				}
+			}
 		}
 	}
 }
@@ -1038,46 +1122,6 @@ game_over_shows_feedback :: proc(t: ^testing.T) {
 	testing.expect(t, rl.CheckCollisionPointRec(rect_center(feedback_rect()), {0, 0, SCREEN_W, SCREEN_H}))
 }
 
-@(test)
-walls_need_two_taps_to_remove :: proc(t: ^testing.T) {
-	setup()
-	defer teardown()
-
-	a, b := [2]int{-2, -3}, [2]int{1, -3}
-	testing.expect(t, build(a))
-	testing.expect(t, build(b))
-	drag(spot(a), spot(b))
-	testing.expect_value(t, len(g.walls), 1)
-
-	mid := (spot(a) + spot(b)) / 2
-	tap(mid)
-	testing.expect_value(t, len(g.walls), 1)
-	testing.expect(t, is_wall_selected(g.walls[0]), "first tap picks the wall")
-
-	// Tapping somewhere else drops the pick.
-	tap(spot({-4, 0}))
-	testing.expect(t, g.wall_sel == nil)
-	tap(mid)
-	tap(mid + {3, 0}) // fingers don't land twice in the same spot
-	testing.expect_value(t, len(g.walls), 0)
-	testing.expect(t, g.wall_sel == nil)
-	expect_layout_consistent(t)
-}
-
-@(test)
-finger_reaches_further_than_mouse :: proc(t: ^testing.T) {
-	setup()
-	defer teardown()
-
-	a, b := [2]int{-2, -3}, [2]int{1, -3}
-	testing.expect(t, build(a))
-	testing.expect(t, build(b))
-	testing.expect(t, make_walls(a, b))
-	near := (vertex_pos(a) + vertex_pos(b)) / 2 + {0, 18}
-	testing.expect_value(t, wall_under(near), -1)
-	view.touch = true
-	testing.expect_value(t, wall_under(near), 0)
-}
 
 // --- Zooming the board ------------------------------------------------------
 
@@ -1151,18 +1195,18 @@ tilted_board_fits_and_stays_tappable :: proc(t: ^testing.T) {
 	}
 }
 
+
 @(test)
 zoomed_in_taps_land_where_they_look :: proc(t: ^testing.T) {
 	setup()
 	defer teardown()
 
-	zoom_board(2.5, {900, 500})
-	v := [2]int{3, 1}
+	zoom_board(2.5, {900, 450})
+	v := [2]int{1, 2}
 	on_screen := spot(v)
 	testing.expect(t, on_board(on_screen), "the spot is still in view")
 	// Slightly off the spot on screen still snaps to it.
-	open_shop(t)
-	drag(shop_center(.Pulse), on_screen + {20, 15})
+	drag(node_button(), on_screen + {20, 15})
 	testing.expect_value(t, tower_at(v), 0)
 
 	// Tapping it selects it, and the popup sits beside it on screen.
@@ -1170,9 +1214,9 @@ zoomed_in_taps_land_where_they_look :: proc(t: ^testing.T) {
 	testing.expect_value(t, g.selected, 0)
 	r := popup_rect()
 	nearest := Vec2{clamp(on_screen.x, r.x, r.x + r.width), clamp(on_screen.y, r.y, r.y + r.height)}
-	testing.expect(t, rl.Vector2Distance(on_screen, nearest) > 24 * board_view.zoom, "popup covers its tower")
+	testing.expect(t, rl.Vector2Distance(on_screen, nearest) > 24 * board_view.zoom, "popup covers its node")
 
-	// Moving the tower off screen keeps the popup on screen.
+	// Moving the node off screen keeps the popup on screen.
 	pan_board({100_000, 0})
 	r = popup_rect()
 	testing.expect(t, r.x >= 0 && r.x + r.width <= SCREEN_W)
@@ -1183,30 +1227,26 @@ pinch_cancels_a_press :: proc(t: ^testing.T) {
 	setup()
 	defer teardown()
 
-	// Starting a wall, then a second finger: no wall, no selection.
-	a, b := [2]int{-2, -3}, [2]int{1, -3}
-	testing.expect(t, build(a))
-	testing.expect(t, build(b))
-	pointer_pressed(spot(a))
-	testing.expect(t, g.dragging)
+	// Pressing a node, then a second finger: no selection.
+	testing.expect(t, place_node({1, 2}, {0, 2}))
+	pointer_pressed(spot({1, 2}))
+	testing.expect_value(t, g.press, Press.Node)
 	pointer_cancelled()
-	testing.expect(t, !g.dragging)
-	testing.expect_value(t, len(g.walls), 0)
+	pointer_released(spot({1, 2}))
 	testing.expect_value(t, g.selected, -1)
 
-	// A tower dragged out of the shop stays picked, to put down after zooming.
-	open_shop(t)
-	pointer_pressed(shop_center(.Frost))
+	// A node dragged off the button stays picked, to put down after zooming.
+	pointer_pressed(node_button())
 	pointer_cancelled()
 	testing.expect(t, g.placing)
-	tap(spot({3, 0}))
-	testing.expect(t, tower_at({3, 0}) >= 0)
+	tap(spot({1, 1}))
+	testing.expect(t, tower_at({1, 1}) >= 0)
 
-	// Empty board moves when dragged; towers and walls don't.
+	// Empty board moves when dragged; nodes don't.
 	pointer_pressed(spot({-4, 1}))
 	testing.expect_value(t, g.press, Press.Pan)
 	pointer_released(spot({-4, 1}))
-	pointer_pressed(spot(a))
+	pointer_pressed(spot({1, 2}))
 	testing.expect(t, g.press != .Pan)
 }
 

@@ -44,32 +44,26 @@ upgrade_selected :: proc() {
 	if g.selected < 0 {return}
 	t := &g.towers[g.selected]
 	cost := upgrade_cost(t^)
-	if t.level >= 3 || g.money < cost {return}
+	if t.kind == .Node || t.level >= 3 || g.money < cost {return}
 	g.money -= cost
 	t.spent += cost
 	t.level += 1
 	burst(vertex_pos(t.vert), tower_color(t.kind), 16, 220)
 }
 
-// Selling also removes the tower's walls, so it's only allowed between waves.
-sell_selected :: proc() {
-	if g.selected < 0 || g.wave_active {return}
-	t := g.towers[g.selected]
-	g.money += int(f32(t.spent) * 0.7)
-	burst(vertex_pos(t.vert), tower_color(t.kind), 12, 180)
-	ordered_remove(&g.towers, g.selected)
-	g.selected = -1
-	g.wall_sel = nil
-	remove_walls_at(t.vert)
+// Builds a tower on the selected node.
+build_selected :: proc(k: Tower_Kind) {
+	if g.selected >= 0 {build_tower(g.selected, k)}
 }
 
-pick_shop :: proc(k: Tower_Kind) {
-	if g.wave_active {return}
-	g.placing = true
-	g.place_kind = k
-	g.selected = -1
-	g.wall_sel = nil
-	if g.menu == .Shop {g.menu = .None}
+// Sells the selected tower, leaving its node, or removes the selected node.
+sell_selected :: proc() {
+	if g.selected < 0 {return}
+	if g.towers[g.selected].kind != .Node {
+		sell_tower(g.selected)
+	} else if remove_node(g.selected) {
+		g.selected = -1
+	}
 }
 
 // Opening a menu drops whatever was in progress on the board.
@@ -78,29 +72,16 @@ open_menu :: proc(m: Menu) {
 	g.menu = m
 }
 
-// The SHOP button: opens the tower list, or cancels a tower being placed.
-// Building is locked during waves, so it does nothing then.
-press_shop_button :: proc() {
-	if g.wave_active {return}
+// The NODE button: picks up a node to place, or puts it back. Building is
+// locked during waves, so it does nothing then.
+press_node_button :: proc() {
 	if g.placing {
 		g.placing = false
 		return
 	}
-	if g.menu == .Shop {
-		g.menu = .None
-	} else {
-		open_menu(.Shop)
-	}
-}
-
-place_tower :: proc(v: [2]int) -> bool {
-	cost := tower_cost(g.place_kind)
-	if !can_build(v) || g.money < cost {return false}
-	g.money -= cost
-	append(&g.towers, Tower{kind = g.place_kind, vert = v, level = 1, spent = cost})
-	split_walls_at(v)
-	burst(vertex_pos(v), tower_color(g.place_kind), 14, 200)
-	return true
+	if g.wave_active || nodes_left() <= 0 {return}
+	g.placing = true
+	g.selected = -1
 }
 
 toggle_speed :: proc() {
@@ -110,8 +91,7 @@ toggle_speed :: proc() {
 cancel :: proc() {
 	g.placing = false
 	g.selected = -1
-	g.dragging = false
-	g.wall_sel = nil
+	g.press = .None
 }
 
 handle_input :: proc() {
@@ -127,9 +107,10 @@ handle_input :: proc() {
 		if !paused_by_menu() {
 			if rl.IsKeyPressed(.SPACE) {start_wave()}
 			if rl.IsKeyPressed(.F) {toggle_speed()}
-			if rl.IsKeyPressed(.ONE) {pick_shop(.Pulse)}
-			if rl.IsKeyPressed(.TWO) {pick_shop(.Frost)}
-			if rl.IsKeyPressed(.THREE) {pick_shop(.Cannon)}
+			if rl.IsKeyPressed(.N) {press_node_button()}
+			if rl.IsKeyPressed(.ONE) {build_selected(.Pulse)}
+			if rl.IsKeyPressed(.TWO) {build_selected(.Frost)}
+			if rl.IsKeyPressed(.THREE) {build_selected(.Cannon)}
 			if rl.IsKeyPressed(.U) {upgrade_selected()}
 			if rl.IsKeyPressed(.S) {sell_selected()}
 		}
@@ -137,7 +118,7 @@ handle_input :: proc() {
 
 	if pointer.pressed {pointer_pressed(screen_to_game(pointer.press_pos))}
 	// Checked after the press so a tap that starts and ends in one frame still lands.
-	// Shift keeps placing the same tower after one is built.
+	// Shift keeps placing nodes after one is put down.
 	if pointer.released {pointer_released(screen_to_game(pointer.release_pos), rl.IsKeyDown(.LEFT_SHIFT))}
 	if pointer.cancelled {pointer_cancelled()}
 
@@ -177,69 +158,54 @@ pointer_pressed :: proc(p: Vec2) {
 			g.menu = .None
 		}
 		return
-	case .Shop:
-		for k in Tower_Kind {
-			if rl.CheckCollisionPointRec(p, shop_item_rect(k)) {
-				// The list closes so the board is clear to drag the tower onto.
-				g.press = .Shop
-				pick_shop(k)
-				return
-			}
-		}
-		if !rl.CheckCollisionPointRec(p, shop_menu_rect()) {g.menu = .None}
-		// Pressing the SHOP button again closes the list too.
-		return
 	}
 
 	if press_button(p) {return}
 	if g.selected >= 0 && rl.CheckCollisionPointRec(p, popup_rect()) {
-		if rl.CheckCollisionPointRec(p, upgrade_rect()) {upgrade_selected()}
-		if rl.CheckCollisionPointRec(p, sell_rect()) {sell_selected()}
+		press_popup(p)
 		return
 	}
 	if !on_board(p) {return}
 	g.press = .Board
 
-	// While placing, the tower goes down where the pointer is let go, so a
+	// While placing, the node goes down where the pointer is let go, so a
 	// finger can slide the preview into place first.
 	if g.placing {return}
 
 	b := game_to_board(p)
 	v, vd := vertex_near(b)
-	// Pressing a post (a tower or a base corner) starts a drag: release on
-	// the same tower selects it, release on another post in line builds a wall.
-	if is_post(v) && vd <= tower_hit() {
-		g.dragging = true
-		g.drag_from = v
-		g.wall_sel = nil
+	// A node the player placed: letting go on it selects it.
+	if tower_at(v) >= 0 && vd <= tower_hit() {
+		g.press = .Node
+		g.press_vert = v
 		return
-	}
-	// Walls are free, so removing one takes just two taps: one to pick it,
-	// one to confirm.
-	if !g.wave_active {
-		if wi := wall_at_point(b); wi >= 0 {
-			w := g.walls[wi]
-			if is_wall_selected(w) {
-				remove_wall(wi)
-				g.wall_sel = nil
-			} else {
-				g.wall_sel = w
-				g.selected = -1
-			}
-			return
-		}
 	}
 	// Empty board: deselect, and drag to move the board.
 	g.selected = -1
-	g.wall_sel = nil
 	g.press = .Pan
 	g.pan_from = p
+}
+
+// The buttons in the popup beside the selected node or tower.
+press_popup :: proc(p: Vec2) {
+	if g.towers[g.selected].kind == .Node {
+		for k in TOWER_KINDS {
+			if rl.CheckCollisionPointRec(p, build_rect(k)) {build_selected(k)}
+		}
+		if rl.CheckCollisionPointRec(p, remove_rect()) {sell_selected()}
+		return
+	}
+	if rl.CheckCollisionPointRec(p, upgrade_rect()) {upgrade_selected()}
+	if rl.CheckCollisionPointRec(p, sell_rect()) {sell_selected()}
 }
 
 // The corner buttons. Returns whether p was on one.
 press_button :: proc(p: Vec2) -> bool {
 	switch {
-	case rl.CheckCollisionPointRec(p, shop_button_rect()):     press_shop_button()
+	case rl.CheckCollisionPointRec(p, node_button_rect()):
+		press_node_button()
+		// So a node can be dragged straight off it.
+		if g.placing {g.press = .Node_Button}
 	case rl.CheckCollisionPointRec(p, settings_button_rect()): open_menu(.Settings)
 	case rl.CheckCollisionPointRec(p, help_button_rect()):     open_menu(.Help)
 	case rl.CheckCollisionPointRec(p, start_rect()):           start_wave()
@@ -252,43 +218,35 @@ press_button :: proc(p: Vec2) -> bool {
 pointer_released :: proc(p: Vec2, keep_placing := false) {
 	press := g.press
 	g.press = .None
-	if g.dragging {
-		finish_drag(p)
+	if press == .Node {
+		if !on_board(p) {return}
+		if v, _ := vertex_near(game_to_board(p)); v == g.press_vert {
+			g.selected = tower_at(v)
+		}
 		return
 	}
 	if !g.placing || press == .None {return}
 
-	// Let go on the shop item that was pressed (a tap): stay ready to place,
-	// then tap the board.
-	if press == .Shop && rl.CheckCollisionPointRec(p, shop_item_rect(g.place_kind)) {return}
+	// Let go on the NODE button that was pressed (a tap): stay ready to
+	// place, then tap the board.
+	if press == .Node_Button && rl.CheckCollisionPointRec(p, node_button_rect()) {return}
 
-	// A press on a shop item or the board, then let go on the board: build
-	// there. That covers dragging a tower out of the shop, and tapping the
-	// shop and then the board.
+	// A press on the NODE button or the board, then let go on the board:
+	// place it there. That covers dragging a node off the button, and
+	// tapping the button and then the board.
 	if on_board(p) {
-		v, _ := vertex_near(game_to_board(p))
-		// A spot that can't be built on leaves placing on, to try elsewhere.
-		if place_tower(v) && !keep_placing {g.placing = false}
+		// A spot that can't take a node leaves placing on, to try elsewhere.
+		if place_node_near(game_to_board(p)) && (!keep_placing || nodes_left() <= 0) {
+			g.placing = false
+		}
 		return
 	}
-	// Let go on a button: cancel.
+	// Let go on another button: cancel.
 	g.placing = false
 }
 
-// A second finger turned the press into a pinch. A tower being placed stays
+// A second finger turned the press into a pinch. A node being placed stays
 // picked, so it can still be put down after zooming in.
 pointer_cancelled :: proc() {
 	g.press = .None
-	g.dragging = false
-}
-
-finish_drag :: proc(p: Vec2) {
-	g.dragging = false
-	if !on_board(p) {return}
-	v, _ := vertex_near(game_to_board(p))
-	if v == g.drag_from {
-		g.selected = tower_at(v)
-	} else {
-		make_walls(g.drag_from, v)
-	}
 }

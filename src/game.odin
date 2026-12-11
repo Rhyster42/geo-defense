@@ -26,18 +26,16 @@ Game :: struct {
 	projectiles:       [dynamic]Projectile,
 	particles:         [dynamic]Particle,
 	walls:             [dynamic]Wall,
+	// How many nodes the player may have on the board (see nodes_left).
+	node_cap:          int,
 	entrance:          Portal,
 	base:              [2]int, // cell enemies are trying to reach
 	base_door:         int, // the base's one open side (see base_side)
-	selected:          int,
-	placing:           bool,
-	place_kind:        Tower_Kind,
-	dragging:          bool,
-	drag_from:         [2]int,
-	// Wall picked by a first tap; a second tap on it removes it.
-	wall_sel:          Maybe(Wall),
+	selected:          int, // into g.towers, -1 for none
+	placing:           bool, // a node is following the pointer, to be put down
 	// Where the pointer went down, so the release knows what it finishes.
 	press:             Press,
+	press_vert:        [2]int, // the node pressed (Press.Node)
 	// While dragging empty board (Press.Pan): the pointer last frame, in game units.
 	pan_from:          Vec2,
 	menu:              Menu,
@@ -47,7 +45,8 @@ Game :: struct {
 Press :: enum {
 	None,
 	Board,
-	Shop,
+	Node_Button, // the NODE button, which a node can be dragged out of
+	Node, // a node on the board, which a release on selects
 	Pan, // empty board, which moves when dragged
 }
 
@@ -67,10 +66,9 @@ reset_game :: proc() {
 	g.wave_active = false
 	g.queue_idx = 0
 	g.speed = 1
+	g.node_cap = NODES_START
 	g.selected = -1
 	g.placing = false
-	g.dragging = false
-	g.wall_sel = nil
 	g.press = .None
 	g.menu = .None
 	g.leak_flash = 0
@@ -87,9 +85,6 @@ start_wave :: proc() {
 	if !can_start_wave() {return}
 	// Building is locked for the whole wave; upgrades stay allowed.
 	g.placing = false
-	if g.menu == .Shop {g.menu = .None}
-	g.dragging = false
-	g.wall_sel = nil
 	g.wave += 1
 	w := g.wave
 	clear(&g.queue)
@@ -138,7 +133,10 @@ update :: proc(dt: f32) {
 
 	if g.wave_active && g.queue_idx >= len(g.queue) && len(g.enemies) == 0 {
 		g.wave_active = false
-		g.money += 20 + g.wave * 5
+		if g.lives > 0 {
+			g.money += 20 + g.wave * 5
+			g.node_cap += NODES_PER_WAVE
+		}
 	}
 	if g.lives <= 0 {
 		g.lives = 0

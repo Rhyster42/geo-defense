@@ -13,9 +13,10 @@ Web build (needs Emscripten; see the top of build_web.sh):
 
 Then open http://localhost:8000.
 
-On phones and tablets it plays in the browser with touch: open the SHOP and
-drag a tower onto the board, drag tower to tower (or to a corner of the base)
-for a wall, tap a wall twice to remove it. The ? button explains the rest, and
+On phones and tablets it plays in the browser with touch: drag a node off the
+NODE button onto a spot next to the base or another node (a wall joins it to
+the nearest one), then tap the node to build a tower on it or remove it. The
+? button explains the rest, and
 the feedback button is under settings. For the whole screen without browser
 bars, add it to the home screen (iPhone: Share > Add to Home Screen; Android:
 menu > Add to Home screen). To test on a phone over your local network, serve with

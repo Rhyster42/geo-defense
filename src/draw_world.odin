@@ -18,6 +18,7 @@ WALL_H :: 11
 TOWER_DECK :: 9 // top of a tower's platform
 TOWER_TOP :: 20 // top of its turret
 POST_H :: 14 // the base's corner posts
+NODE_H :: 13 // the pylon of a node the player placed
 ENEMY_HOVER :: 8
 SHOT_H :: 15
 CANNON_ARC :: 40 // how much higher a cannon shell flies halfway along
@@ -39,8 +40,12 @@ CITY_RING :: STEP
 draw_tower_shape :: proc(kind: Tower_Kind, pos: Vec2, rot: f32, alpha: f32, flash: f32) {
 	col := tower_color(kind)
 	white := rl.Fade(rl.WHITE, alpha)
+	if kind == .Node {
+		draw_node(pos, alpha)
+		return
+	}
 	fill_floor_circle(pos, 24, rl.Fade(col, 0.10 * alpha))
-	switch kind {
+	#partial switch kind {
 	case .Pulse:
 		draw_prism(pos, 3, 18, -90, 0, TOWER_DECK, col, alpha)
 		// Points at its target, and swells as it fires.
@@ -69,6 +74,17 @@ draw_tower_shape :: proc(kind: Tower_Kind, pos: Vec2, rot: f32, alpha: f32, flas
 	}
 }
 
+// A power node: a slim pylon the walls plug into, with a pulsing core on top.
+draw_node :: proc(pos: Vec2, alpha: f32) {
+	col := COL_WALL
+	pulse := (math.sin(g.time * 3 + pos.x * 0.05) + 1) * 0.5
+	fill_floor_circle(pos, 13, rl.Fade(col, (0.10 + 0.06 * pulse) * alpha))
+	draw_prism(pos, 6, 7, 0, 0, NODE_H, col, alpha, 2)
+	core := tilt(pos, NODE_H + 4)
+	rl.DrawCircleV(core, 6 + 2 * pulse, rl.Fade(col, 0.25 * alpha))
+	rl.DrawCircleV(core, 3, rl.Fade(rl.WHITE, alpha))
+}
+
 draw_range :: proc(pos: Vec2, r: f32, col: rl.Color) {
 	fill_floor_circle(pos, r, rl.Fade(col, 0.08))
 	floor_ring(pos, r, 1.5, rl.Fade(col, 0.6))
@@ -81,10 +97,10 @@ draw_wall :: proc(a, b: Vec2, col: rl.Color, alpha: f32) {
 	rl.DrawLineEx(tilt(a, WALL_H), tilt(b, WALL_H), 1.5, rl.Fade(rl.WHITE, 0.7 * alpha))
 }
 
-// How far short of a post a wall stops, so it meets the side of the tower
+// How far short of a node a wall stops, so it meets the side of whatever is
 // standing there instead of cutting through it.
 post_inset :: proc(v: [2]int) -> f32 {
-	if tower_at(v) >= 0 {return 16}
+	if i := tower_at(v); i >= 0 {return g.towers[i].kind == .Node ? 6 : 16}
 	if is_base_corner(v) {return 5}
 	return 0
 }
@@ -294,7 +310,7 @@ base_rect :: proc(base: [2]int) -> rl.Rectangle {
 	return {c.x - r, top, 2 * r, bottom - top}
 }
 
-// A corner of the base, which walls can start or end at without a tower.
+// A corner of the base: a node the base comes with.
 draw_post :: proc(pos: Vec2, col: rl.Color) {
 	fill_floor_circle(pos, 10, rl.Fade(col, 0.15))
 	draw_prism(pos, 4, 6, 45, 0, POST_H, col, 1, 2)
@@ -430,32 +446,22 @@ draw_world :: proc() {
 	if g.selected >= 0 {
 		t := g.towers[g.selected]
 		pos := vertex_pos(t.vert)
-		draw_range(pos, tower_stats(t.kind, t.level).range, tower_color(t.kind))
-		floor_ring(pos, 28, 2, rl.WHITE)
+		if t.kind != .Node {draw_range(pos, tower_stats(t.kind, t.level).range, tower_color(t.kind))}
+		floor_ring(pos, t.kind == .Node ? 20 : 28, 2, rl.WHITE)
+	}
+
+	// While placing, every spot that could take a node.
+	if g.placing && g.state == .Playing {
+		for v in all_verts {
+			if node_spot(v) {floor_ring(vertex_pos(v), 9, 1.5, rl.Fade(COL_WALL, 0.35 + 0.25 * beat))}
+		}
 	}
 
 	things := make([dynamic]Thing, context.temp_allocator)
 
-	hover := -1
-	if pointing && !view.touch && g.state == .Playing && !g.wave_active && !g.placing && !g.dragging {
-		hover = wall_under(p)
-	}
-	for w, i in g.walls {
-		col := COL_WALL
-		if is_wall_selected(w) {
-			// Picked for removal: pulse until confirmed or dropped.
-			col = rl.ColorLerp(COL_RED, rl.WHITE, 0.35 + 0.35 * math.sin(g.time * 8))
-		} else if i == hover {
-			col = rl.WHITE
-		}
-		// A piece per triangle edge, so each is drawn in its own place
-		// among the things around it.
-		step, n, _ := line_steps(w.a, w.b)
-		for k in 0 ..< n {
-			va, vb := w.a + step * k, w.a + step * (k + 1)
-			a, b := inset(vertex_pos(va), vertex_pos(vb), k == 0 ? post_inset(va) : 0, k == n - 1 ? post_inset(vb) : 0)
-			append(&things, Thing{depth = (a.y + b.y) / 2, kind = .Wall, a = a, b = b, col = col})
-		}
+	for w in g.walls {
+		a, b := inset(vertex_pos(w.a), vertex_pos(w.b), post_inset(w.a), post_inset(w.b))
+		append(&things, Thing{depth = (a.y + b.y) / 2, kind = .Wall, a = a, b = b, col = COL_WALL})
 	}
 	for t, i in g.towers {
 		append(&things, Thing{depth = vertex_pos(t.vert).y, kind = .Tower, i = i})
@@ -490,6 +496,7 @@ draw_world :: proc() {
 			t := g.towers[th.i]
 			pos := vertex_pos(t.vert)
 			draw_tower_shape(t.kind, pos, t.rot, 1, t.flash)
+			if t.kind == .Node {continue}
 			// Upgrade pips on the floor in front of it.
 			for l in 0 ..< t.level {
 				s := tilt(pos + {-8 + f32(l) * 8, 27})
@@ -521,26 +528,18 @@ draw_world :: proc() {
 		rl.DrawRectanglePro({pos.x, pos.y, s, s}, {s / 2, s / 2}, pt.rot, rl.Fade(pt.color, a))
 	}
 
-	// Wall being dragged out from a tower.
-	if g.dragging && pointing {
-		if v, _ := vertex_near(p); v != g.drag_from {
-			if can_make_wall(g.drag_from, v) {
-				a, b := inset(vertex_pos(g.drag_from), vertex_pos(v), post_inset(g.drag_from), post_inset(v))
-				draw_wall(a, b, COL_WALL, 0.5)
-			} else {
-				rl.DrawLineEx(tilt(vertex_pos(g.drag_from)), tilt(p), 2, rl.Fade(COL_DIM, 0.6))
-			}
-		}
-	}
-
-	// Placement preview, under the pointer or the finger dragging it.
+	// Placement preview, under the pointer or the finger dragging it: the
+	// node, and the wall back to the node it would join.
 	if g.placing && g.state == .Playing && pointing {
 		v, _ := vertex_near(p)
-		valid := can_build(v) && g.money >= tower_cost(g.place_kind)
 		pos := vertex_pos(v)
-		st := tower_stats(g.place_kind, 1)
-		draw_range(pos, st.range, valid ? tower_color(g.place_kind) : COL_RED)
-		draw_tower_shape(g.place_kind, pos, g.time * 60, valid ? 0.6 : 0.3, 0)
-		if !valid {floor_ring(pos, 28, 2, COL_RED)}
+		if anchor, ok := node_anchor(v, p); ok {
+			a, b := inset(vertex_pos(anchor), pos, post_inset(anchor), 6)
+			draw_wall(a, b, COL_WALL, 0.55)
+			draw_node(pos, 0.65)
+		} else if in_verts(v) {
+			draw_node(pos, 0.25)
+			floor_ring(pos, 20, 2, COL_RED)
+		}
 	}
 }

@@ -51,34 +51,31 @@ draw_ui :: proc() {
 	if g.selected >= 0 {draw_tower_popup()}
 	switch g.menu {
 	case .None:
-	case .Shop:     draw_shop_menu()
 	case .Settings: draw_settings()
 	case .Help:     draw_help()
 	}
 }
 
 draw_corners :: proc() {
-	// Top left: the shop, or a way out of placing a tower.
-	sb := shop_button_rect()
-	shop_on := !g.wave_active
-	draw_button(sb, COL_PATH_EDGE, shop_on, shop_on && (hot(sb) || g.menu == .Shop))
-	shop_label: cstring = g.placing ? "CANCEL" : "SHOP"
-	button_label(sb, shop_label, fs(26, 30), shop_on ? COL_TEXT : COL_DIM)
+	// Top left: a node to place, how many are left, or a way out of placing.
+	sb := node_button_rect()
+	node_on := g.placing || (!g.wave_active && nodes_left() > 0)
+	draw_button(sb, COL_WALL, node_on, node_on && (hot(sb) || g.placing))
+	node_label := g.placing ? cstring("CANCEL") : fmt.ctprintf("NODE (%d)", nodes_left())
+	button_label(sb, node_label, fs(26, 30), node_on ? COL_TEXT : COL_DIM)
 	hint: [2]cstring
 	tap: cstring = view.touch ? "Tap" : "Click"
 	switch {
 	case g.wave_active:
 		hint = {"Building locked", "during the wave"}
 	case g.placing:
-		hint = {fmt.ctprintf("%s the board", tap), "to build"}
-	case g.wall_sel != nil:
-		hint = {fmt.ctprintf("%s the wall again", tap), "to remove it"}
+		hint = {fmt.ctprintf("%s beside a node", tap), "to place it"}
+	case nodes_left() <= 0:
+		hint = {"No nodes left", fmt.ctprintf("+%d each wave", NODES_PER_WAVE)}
 	}
-	if g.menu != .Shop {
-		hs := fs(16, 20)
-		for line, i in hint {
-			text(line, i32(sb.x) + 4, i32(sb.y + sb.height) + 10 + i32(i) * (hs + 4), hs, COL_DIM)
-		}
+	hs := fs(16, 20)
+	for line, i in hint {
+		text(line, i32(sb.x) + 4, i32(sb.y + sb.height) + 10 + i32(i) * (hs + 4), hs, COL_DIM)
 	}
 
 	// Top right: money, lives, wave and settings.
@@ -155,41 +152,54 @@ draw_close :: proc(m: Menu) {
 	rl.DrawLineEx(c + {-9, 9}, c + {9, -9}, 3, COL_TEXT)
 }
 
-draw_shop_menu :: proc() {
-	draw_panel_box(shop_menu_rect())
-	for k in Tower_Kind {
-		r := shop_item_rect(k)
-		col := tower_color(k)
-		afford := g.money >= tower_cost(k)
-		draw_button(r, col, afford, hot(r))
-		// Tower shapes take a spot on the board and draw it tilted, so
-		// untilt the icon's middle to get it drawn there. It stands half
-		// its height lower, so the whole tower is centred.
-		icon := untilt(Vec2{r.x + 36, r.y + 37} + {0, TOWER_TOP / 2})
-		draw_tower_shape(k, icon, g.time * 40, afford ? 1 : 0.35, 0)
-		tc := afford ? COL_TEXT : COL_DIM
-		x := i32(r.x) + 76
-		name := view.touch ? fmt.ctprintf("%s", tower_name(k)) : fmt.ctprintf("[%d] %s", int(k) + 1, tower_name(k))
-		if compact() {
-			// No room for the description at a readable size.
-			text(name, x, i32(r.y) + 10, 24, tc)
-			text(fmt.ctprintf("$%d", tower_cost(k)), x, i32(r.y) + 42, 24, COL_GOLD)
-		} else {
-			text(name, x, i32(r.y) + 10, 20, tc)
-			text(tower_desc(k), x, i32(r.y) + 36, 14, COL_DIM)
-			text(fmt.ctprintf("$%d", tower_cost(k)), x, i32(r.y) + 52, 16, COL_GOLD)
-		}
-	}
-}
-
 draw_tower_popup :: proc() {
 	t := g.towers[g.selected]
-	st := tower_stats(t.kind, t.level)
 	col := tower_color(t.kind)
 	r := popup_rect()
 	rl.DrawRectangleRec(r, rl.Fade(COL_PANEL, 0.95))
 	rl.DrawRectangleLinesEx(r, 2, col)
+	if t.kind == .Node {
+		draw_node_popup(r)
+	} else {
+		draw_upgrade_popup(r, t)
+	}
+}
 
+// A node's popup: the towers it can be built into, and REMOVE.
+draw_node_popup :: proc(r: rl.Rectangle) {
+	text("NODE", i32(r.x) + 14, i32(r.y) + 12, fs(22, 26), COL_WALL)
+	label_size := fs(18, 22)
+	for k in TOWER_KINDS {
+		br := build_rect(k)
+		ok := can_build_tower(g.selected, k)
+		draw_button(br, tower_color(k), ok, ok && hot(br))
+		tc := ok ? COL_TEXT : COL_DIM
+		name := view.touch ? fmt.ctprintf("%s", tower_name(k)) : fmt.ctprintf("[%d] %s", int(k), tower_name(k))
+		x := i32(br.x) + 10
+		right := i32(br.x + br.width) - 10
+		if compact() {
+			// No room for the description at a readable size.
+			y := i32(br.y + (br.height - f32(label_size)) / 2)
+			text(name, x, y, label_size, tc)
+			text_right(fmt.ctprintf("$%d", tower_cost(k)), right, y, label_size, COL_GOLD)
+		} else {
+			text(name, x, i32(br.y) + 5, 18, tc)
+			text(tower_desc(k), x, i32(br.y) + 25, 12, COL_DIM)
+			text_right(fmt.ctprintf("$%d", tower_cost(k)), right, i32(br.y + (br.height - 18) / 2), 18, COL_GOLD)
+		}
+	}
+	rr := remove_rect()
+	can_remove := can_remove_node(g.selected)
+	draw_button(rr, COL_RED, can_remove, can_remove && hot(rr))
+	remove_label: cstring = view.touch ? "REMOVE" : "[S] REMOVE"
+	// Nodes further along the branch hang off this one.
+	if !g.wave_active && !can_remove {remove_label = "NOT AT AN END"}
+	button_label(rr, remove_label, label_size, can_remove ? COL_TEXT : COL_DIM)
+}
+
+draw_upgrade_popup :: proc(r: rl.Rectangle, t: Tower) {
+	st := tower_stats(t.kind, t.level)
+	col := tower_color(t.kind)
 	x := i32(r.x) + 14
 	y := i32(r.y) + 12
 	stat := fs(16, 20)
@@ -220,7 +230,7 @@ draw_tower_popup :: proc() {
 	sr := sell_rect()
 	can_sell := !g.wave_active
 	draw_button(sr, COL_RED, can_sell, can_sell && hot(sr))
-	refund := int(f32(t.spent) * 0.7)
+	refund := sell_value(t)
 	sell_label := view.touch ? fmt.ctprintf("SELL  $%d", refund) : fmt.ctprintf("[S] SELL  $%d", refund)
 	button_label(sr, sell_label, label_size, can_sell ? COL_TEXT : COL_DIM)
 }
@@ -255,12 +265,12 @@ draw_help :: proc() {
 		"one that gets in costs a life (hexagons cost 2).",
 		"Lose all 20 and it's game over.",
 		"",
-		fmt.ctprintf("SHOP: pick a tower, then %s a corner to build.", view.touch ? "tap" : "click"),
-		"WALLS: drag from one tower to another in a",
-		"straight line. Walls are free, and enemies have",
-		"to go around them. Base corners count as towers.",
-		fmt.ctprintf("%s a wall twice to remove it.", tap),
-		fmt.ctprintf("%s a tower to upgrade or sell it.", tap),
+		"NODES: place one next to your base or a node,",
+		"and a wall joins it to the nearest node. You",
+		fmt.ctprintf("start with %d and get %d more each wave.", NODES_START, NODES_PER_WAVE),
+		fmt.ctprintf("%s a node to build a tower on it, or to remove", tap),
+		fmt.ctprintf("it if it's at the end of a line. %s a tower", tap),
+		"to upgrade it, or sell it back into a node.",
 		fmt.ctprintf("%s to zoom in. Drag empty board to move it.", view.touch ? "Pinch" : "Scroll"),
 		"",
 		"Build between waves. Enemies always need a way",
@@ -276,8 +286,8 @@ draw_help :: proc() {
 	}
 	if !view.touch {
 		y += 10
-		text("KEYS  1 2 3 towers   SPACE wave   F speed", x, y, fs(18, 22), COL_DIM)
-		text("U upgrade   S sell   H help   R restart   ESC cancel", x, y + fs(26, 30), fs(18, 22), COL_DIM)
+		text("KEYS  N node   1 2 3 towers   SPACE wave   F speed", x, y, fs(18, 22), COL_DIM)
+		text("U upgrade   S sell/remove   H help   R restart   ESC cancel", x, y + fs(26, 30), fs(18, 22), COL_DIM)
 	}
 }
 
