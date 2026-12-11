@@ -48,6 +48,7 @@ teardown :: proc() {
 	delete(g.projectiles)
 	delete(g.particles)
 	delete(g.walls)
+	delete(g.sectors)
 	delete(g.queue)
 	delete(route)
 	g = {}
@@ -197,6 +198,21 @@ expect_layout_consistent :: proc(t: ^testing.T, loc := #caller_location) {
 		testing.expectf(t, tw.vert != g.base && !is_base_corner(tw.vert), "node on the base at %v", tw.vert, loc = loc)
 	}
 
+	// Sectors are the triangles with a solid wall or a walled side of the
+	// base all round, and enemies can't get into them.
+	da, db := base_side(g.base_door)
+	for c in all_cells {
+		if is_base_cell(c) {continue}
+		closed := true
+		for s in cell_sides(c) {
+			i := wall_index(s.a, s.b)
+			door := (s.a == da && s.b == db) || (s.a == db && s.b == da)
+			if !((i >= 0 && !g.walls[i].gate) || (is_base_side(s.a, s.b) && !door)) {closed = false}
+		}
+		testing.expectf(t, is_sector(c) == closed, "cell %v: sector %v, walled in %v", c, is_sector(c), closed, loc = loc)
+		if closed {testing.expectf(t, dist_at(c) == -1, "enemies can reach sector %v", c, loc = loc)}
+	}
+
 	if route_ok {
 		expect_valid_route(t, loc)
 	} else {
@@ -216,10 +232,9 @@ expect_layout_consistent :: proc(t: ^testing.T, loc := #caller_location) {
 	}
 }
 
-// Built by the rules, nodes and walls branch out from the base: one wall per
-// node, every node joined back to the base, and no more nodes than allowed.
+// Built by the rules, nodes and walls branch out from the base: every node
+// joined back to the base, and no more nodes than allowed.
 expect_nodes_branch_from_base :: proc(t: ^testing.T, loc := #caller_location) {
-	testing.expect_value(t, len(g.walls), len(g.towers), loc = loc)
 	testing.expectf(t, len(g.towers) <= g.node_cap, "%d nodes but only %d allowed", len(g.towers), g.node_cap, loc = loc)
 	joined := make(map[[2]int]bool, context.temp_allocator)
 	for v in base_corners() {joined[v] = true}
@@ -471,6 +486,23 @@ random_layouts_stay_consistent :: proc(t: ^testing.T) {
 		expect_nodes_branch_from_base(t)
 		if !route_ok {blocked_layouts += 1}
 
+		// Wall some gaps, and take some walls down again.
+		for _ in 0 ..< 20 {
+			gs := gaps()
+			if len(gs) == 0 {break}
+			e := gs[rand.int_max(len(gs))]
+			testing.expect(t, buy_wall(e[0], e[1]) >= 0)
+		}
+		for _ in 0 ..< 10 {
+			if len(g.walls) == 0 {break}
+			i := rand.int_max(len(g.walls))
+			if rand.int_max(3) == 0 {buy_gate(i)}
+			removable := can_remove_wall(i)
+			testing.expect_value(t, remove_wall(i), removable)
+		}
+		expect_layout_consistent(t)
+		expect_nodes_branch_from_base(t)
+
 		// Towers on some, then take some away again.
 		kinds := TOWER_KINDS
 		for _ in 0 ..< 10 {
@@ -624,6 +656,181 @@ only_the_ends_of_branches_come_off :: proc(t: ^testing.T) {
 	testing.expect(t, sell_tower(tower_at(b)))
 	testing.expect(t, remove_node(tower_at(b)))
 	expect_layout_consistent(t)
+}
+
+@(test)
+gaps_between_nodes_can_be_walled :: proc(t: ^testing.T) {
+	setup(money = 100)
+	defer teardown()
+
+	// A branch of three up and right from the base, bending round so its
+	// first and last nodes are neighbours.
+	a, b, c := [2]int{1, 1}, [2]int{1, 0}, [2]int{2, 0}
+	testing.expect(t, place_node(a, {0, 2}))
+	testing.expect(t, place_node(b, a))
+	testing.expect(t, place_node(c, b))
+	testing.expect(t, is_gap(c, a))
+	testing.expect(t, !is_gap(a, b), "walled already")
+	testing.expect(t, !is_gap(c, {3, 0}), "no node at one end")
+	testing.expect(t, !is_gap({0, 2}, {0, 3}), "a side of the base")
+	n := 0
+	for e in gaps() {
+		if (e[0] == c && e[1] == a) || (e[0] == a && e[1] == c) {n += 1}
+	}
+	testing.expect_value(t, n, 1)
+
+	// Not during a wave, and not without the money.
+	g.wave_active = true
+	testing.expect_value(t, buy_wall(c, a), -1)
+	g.wave_active = false
+	g.money = WALL_COST - 1
+	testing.expect_value(t, buy_wall(c, a), -1)
+	g.money = 100
+
+	i := buy_wall(c, a)
+	testing.expect_value(t, i, 3)
+	testing.expect(t, g.walls[i].bought)
+	testing.expect_value(t, g.money, 100 - WALL_COST)
+	testing.expect(t, !crossable(t, c, a))
+	testing.expect(t, !is_gap(c, a))
+	expect_layout_consistent(t)
+	expect_nodes_branch_from_base(t)
+}
+
+@(test)
+nodes_and_walls_come_off_if_the_rest_stay_joined :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	// A loop: the base corner (0,2), then a, b, c, with c walled back to a.
+	a, b, c := [2]int{1, 1}, [2]int{1, 0}, [2]int{2, 0}
+	testing.expect(t, chain({0, 2}, {1, -1}, 1))
+	testing.expect(t, place_node(b, a))
+	testing.expect(t, place_node(c, b))
+	testing.expect(t, !can_remove_node(tower_at(b)), "c hangs off it")
+	ca := buy_wall(c, a)
+	testing.expect(t, ca >= 0)
+	testing.expect(t, can_remove_node(tower_at(b)), "c is joined through a now")
+	testing.expect(t, !can_remove_node(tower_at(a)), "b and c are joined only through it")
+
+	// The free wall a node came with gives nothing back, a bought one 70%.
+	ab := wall_index(a, b)
+	testing.expect(t, can_remove_wall(ab))
+	money := g.money
+	testing.expect(t, remove_wall(ab))
+	testing.expect_value(t, g.money, money)
+	ca = wall_index(c, a)
+	testing.expect(t, !can_remove_wall(ca), "b and c hang off it now")
+	testing.expect(t, !can_remove_wall(wall_index(a, {0, 2})))
+	g.wave_active = true
+	testing.expect(t, !can_remove_wall(wall_index(b, c)))
+	g.wave_active = false
+
+	// b hangs off c now, so c can't come off before it.
+	testing.expect(t, buy_gate(ca))
+	testing.expect(t, !can_remove_node(tower_at(c)))
+	money = g.money
+	testing.expect(t, remove_node(tower_at(b)))
+	testing.expect_value(t, g.money, money)
+	// Removing c takes its bought wall down, giving back 70% of it and its gate.
+	testing.expect(t, remove_node(tower_at(c)))
+	testing.expect_value(t, g.money, money + int(f32(WALL_COST) * SELL_REFUND) + gate_refund())
+	testing.expect_value(t, len(g.walls), 1)
+	expect_nodes_branch_from_base(t)
+	expect_layout_consistent(t)
+}
+
+@(test)
+walled_in_triangles_become_sectors :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	// Out on the board: three nodes, and a bought wall closing the triangle.
+	a, b, c := [2]int{1, 1}, [2]int{1, 0}, [2]int{2, 0}
+	cell := Cell{1, 0, 0}
+	testing.expect(t, place_node(a, {0, 2}))
+	testing.expect(t, place_node(b, a))
+	testing.expect(t, place_node(c, b))
+	testing.expect(t, !is_sector(cell))
+	ca := buy_wall(c, a)
+	testing.expect(t, is_sector(cell))
+	testing.expect_value(t, len(g.sectors), 1)
+	testing.expect_value(t, dist_at(cell), -1)
+	expect_layout_consistent(t)
+
+	// A gate opens it up again, and selling the gate closes it.
+	testing.expect(t, buy_gate(ca))
+	testing.expect(t, !is_sector(cell))
+	testing.expect(t, sell_gate(ca))
+	testing.expect(t, is_sector(cell))
+
+	// Taking a wall or a node away breaks it.
+	testing.expect(t, remove_wall(ca))
+	testing.expect(t, !is_sector(cell))
+	testing.expect(t, buy_wall(c, a) >= 0)
+	testing.expect(t, is_sector(cell))
+	testing.expect(t, remove_node(tower_at(c)))
+	testing.expect(t, !is_sector(cell))
+
+	// Against the base, a walled side counts as one of its three walls.
+	side := Cell{0, 2, 0} // (0,2), (1,2) and (0,3); (0,2)-(0,3) is walled
+	testing.expect(t, place_node({1, 2}, {0, 2}))
+	testing.expect(t, buy_wall({1, 2}, {0, 3}) >= 0)
+	testing.expect(t, is_sector(side))
+
+	// The door doesn't.
+	door := Cell{-2, 4, 0} // (-2,4), (-1,4) and (-2,5); (-1,4)-(-2,4) is the door
+	testing.expect(t, place_node({-2, 5}, {-1, 4}))
+	testing.expect(t, buy_wall({-2, 5}, {-2, 4}) >= 0)
+	testing.expect(t, !is_sector(door))
+	expect_layout_consistent(t)
+	expect_nodes_branch_from_base(t)
+}
+
+@(test)
+tapping_a_gap_walls_it :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	// Two nodes, each walled to a different corner of the base, with a gap
+	// between them.
+	a, b := [2]int{1, 1}, [2]int{1, 2}
+	testing.expect(t, place_node(a, {0, 2}))
+	testing.expect(t, place_node(b, {0, 3}))
+	mid := (spot(a) + spot(b)) / 2
+	tap(mid)
+	gap, ok := g.gap_sel.?
+	testing.expect(t, ok)
+	testing.expect(t, (gap[0] == a && gap[1] == b) || (gap[0] == b && gap[1] == a))
+	testing.expect_value(t, g.selected, -1)
+	testing.expect_value(t, g.wall_sel, -1)
+
+	// WALL buys it and selects the new wall.
+	money := g.money
+	tap(rect_center(gap_wall_rect()))
+	testing.expect_value(t, g.money, money - WALL_COST)
+	testing.expect(t, g.gap_sel == nil)
+	testing.expect_value(t, g.wall_sel, wall_index(a, b))
+	testing.expect(t, !crossable(t, a, b))
+
+	// Its REMOVE takes it down again, for 70% back.
+	tap(rect_center(remove_wall_rect()))
+	testing.expect_value(t, g.wall_sel, -1)
+	testing.expect_value(t, wall_index(a, b), -1)
+	testing.expect_value(t, g.money, money - WALL_COST + int(f32(WALL_COST) * SELL_REFUND))
+
+	// Gaps don't show during a wave, so tapping one does nothing.
+	g.wave_active = true
+	tap(mid)
+	testing.expect(t, g.gap_sel == nil)
+	g.wave_active = false
+
+	// Selecting a node drops the gap.
+	tap(mid)
+	testing.expect(t, g.gap_sel != nil)
+	tap(spot(a))
+	testing.expect(t, g.gap_sel == nil)
+	testing.expect_value(t, g.selected, tower_at(a))
 }
 
 // --- Base --------------------------------------------------------------------

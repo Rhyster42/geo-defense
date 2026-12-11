@@ -13,7 +13,8 @@ import rl "vendor:raylib"
 // Help and settings open in the middle of the screen and pause the game. A
 // tapped node gets a popup beside it with the towers it can become and
 // REMOVE; a tapped tower gets one with UPGRADE and SELL; a tapped wall gets
-// one with GATE, or SELL GATE.
+// one with GATE (or SELL GATE) and REMOVE; a tapped gap between two nodes
+// gets one with WALL.
 
 Menu :: enum {
 	None,
@@ -61,7 +62,7 @@ close_rect :: proc(m: Menu) -> rl.Rectangle {
 }
 
 popup_open :: proc() -> bool {
-	return g.selected >= 0 || g.wall_sel >= 0
+	return g.selected >= 0 || g.wall_sel >= 0 || g.gap_sel != nil
 }
 
 // The popup beside the selected node, tower or wall, on whichever side has
@@ -71,11 +72,21 @@ popup_rect :: proc() -> rl.Rectangle {
 	if !popup_open() {return {}}
 	w, h := f32(fs(230, 270)), f32(fs(184, 214))
 	pos: Vec2 // of the node
-	if g.wall_sel >= 0 {
-		// The title, then GATE or SELL GATE.
+	edge: [2][2]int
+	is_edge := true
+	if gap, ok := g.gap_sel.?; ok {
+		// The title, then WALL.
 		h = popup_title_h() + popup_button_h() + 12
-		wall := g.walls[g.wall_sel]
-		a, b := board_to_game(vertex_pos(wall.a)), board_to_game(vertex_pos(wall.b))
+		edge = gap
+	} else if g.wall_sel >= 0 {
+		// The title, then GATE or SELL GATE, and REMOVE.
+		h = popup_title_h() + 2 * popup_button_h() + POPUP_GAP + 12
+		edge = {g.walls[g.wall_sel].a, g.walls[g.wall_sel].b}
+	} else {
+		is_edge = false
+	}
+	if is_edge {
+		a, b := board_to_game(vertex_pos(edge[0])), board_to_game(vertex_pos(edge[1]))
 		// Above the wall, clear of the nodes standing at its ends, or below
 		// it near the top: beside it would cover the node at one end.
 		clear := 28 * board_view.zoom
@@ -125,8 +136,17 @@ remove_rect :: proc() -> rl.Rectangle {
 	return node_popup_button(len(TOWER_KINDS))
 }
 
-// A wall's popup has the one button: GATE, or SELL GATE on a gate.
+// A wall's popup: GATE, or SELL GATE on a gate, then REMOVE.
 gate_rect :: proc() -> rl.Rectangle {
+	return node_popup_button(0)
+}
+
+remove_wall_rect :: proc() -> rl.Rectangle {
+	return node_popup_button(1)
+}
+
+// A gap's popup has the one button: WALL.
+gap_wall_rect :: proc() -> rl.Rectangle {
 	return node_popup_button(0)
 }
 

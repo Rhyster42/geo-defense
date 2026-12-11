@@ -7,18 +7,23 @@ import rl "vendor:raylib"
 //
 // A node can only go next to an existing one (a base corner, to begin with),
 // and placing it builds one wall: a single triangle edge back to whichever
-// neighbouring node the pointer is closest to. So every node hangs off
-// exactly one other, and the walls grow out from the base like branches.
-// Only a node at the tip of a branch can be removed, which keeps every node
-// joined back to the base.
+// neighbouring node the pointer is closest to. So the walls grow out from the
+// base like branches.
+//
+// The gap between two neighbouring nodes can be walled too, for money. That
+// can close a triangle, making it a sector (sectors.odin).
+//
+// Every node stays joined back to the base by walls: a node or wall only
+// comes off if that leaves the rest joined.
 //
 // A node can be built into a tower (towers.odin), and sold back into one.
 //
 // A wall can be bought into a gate, which enemies walk straight through. It
 // still joins its two nodes, so the branch beyond it carries on as before.
 Wall :: struct {
-	a, b: [2]int, // neighbouring vertices, a before b (see vert_less)
-	gate: bool,
+	a, b:   [2]int, // neighbouring vertices, a before b (see vert_less)
+	gate:   bool,
+	bought: bool, // walled across a gap, rather than built with a node
 }
 
 wall_index :: proc(a, b: [2]int) -> int {
@@ -118,25 +123,58 @@ wall_count_at :: proc(v: [2]int) -> int {
 	return n
 }
 
-// A node can come off between waves, once it's no longer a tower, and only
-// from the tip of a branch: its one wall is the one it hangs from.
+// Would every node still be joined to the base by walls with the node at
+// `without` taken off, along with its walls, and wall `skip` too? Pass nil
+// and -1 to leave either out. Gates join nodes like any wall.
+still_joined :: proc(without: Maybe([2]int), skip := -1) -> bool {
+	gone, has_gone := without.?
+	joined := make(map[[2]int]bool, context.temp_allocator)
+	for v in base_corners() {joined[v] = true}
+	for grew := true; grew; {
+		grew = false
+		for w, i in g.walls {
+			if i == skip || joined[w.a] == joined[w.b] {continue}
+			if has_gone && (w.a == gone || w.b == gone) {continue}
+			joined[w.a] = true
+			joined[w.b] = true
+			grew = true
+		}
+	}
+	for t in g.towers {
+		if has_gone && t.vert == gone {continue}
+		if !joined[t.vert] {return false}
+	}
+	return true
+}
+
+// A node can come off between waves, once it's no longer a tower, as long as
+// no other node is joined to the base only through it.
 can_remove_node :: proc(i: int) -> bool {
 	if i < 0 || i >= len(g.towers) || g.wave_active {return false}
 	t := g.towers[i]
-	return t.kind == .Node && wall_count_at(t.vert) <= 1
+	return t.kind == .Node && still_joined(t.vert)
 }
 
-// What removing node i gives back: the gate on its wall, if it has one.
+// What taking wall w down gives back: for its gate, and for the wall if it
+// was bought.
+wall_refund :: proc(w: Wall) -> int {
+	refund := 0
+	if w.gate {refund += gate_refund()}
+	if w.bought {refund += int(f32(WALL_COST) * SELL_REFUND)}
+	return refund
+}
+
+// What removing node i gives back: what its walls give back.
 node_refund :: proc(i: int) -> int {
 	v := g.towers[i].vert
 	refund := 0
 	for w in g.walls {
-		if w.gate && (w.a == v || w.b == v) {refund += gate_refund()}
+		if w.a == v || w.b == v {refund += wall_refund(w)}
 	}
 	return refund
 }
 
-// Takes node i off, and its wall with it, selling the gate if it's one.
+// Takes node i off, and its walls with them, selling their gates.
 remove_node :: proc(i: int) -> bool {
 	if !can_remove_node(i) {return false}
 	g.money += node_refund(i)
@@ -145,11 +183,63 @@ remove_node :: proc(i: int) -> bool {
 		w := g.walls[j]
 		if w.a != v && w.b != v {continue}
 		burst_wall(w, w.gate ? COL_GATE : COL_WALL)
-		unordered_remove(&g.walls, j)
+		ordered_remove(&g.walls, j)
 	}
 	ordered_remove(&g.towers, i)
 	recompute_flow()
 	return true
+}
+
+// Could the gap between neighbouring nodes a and b be walled? Ignores money,
+// so the gap can still be shown when it can't be afforded.
+is_gap :: proc(a, b: [2]int) -> bool {
+	return is_post(a) && is_post(b) && can_make_wall(a, b)
+}
+
+can_buy_wall :: proc(a, b: [2]int) -> bool {
+	return !g.wave_active && g.money >= WALL_COST && is_gap(a, b)
+}
+
+// Walls the gap between a and b. Returns the new wall's index, or -1.
+buy_wall :: proc(a, b: [2]int) -> int {
+	if !can_buy_wall(a, b) {return -1}
+	g.money -= WALL_COST
+	lo, hi := wall_ends(a, b)
+	append(&g.walls, Wall{a = lo, b = hi, bought = true})
+	recompute_flow()
+	burst_wall(g.walls[len(g.walls) - 1], COL_WALL)
+	return len(g.walls) - 1
+}
+
+// A wall comes down between waves if every node stays joined without it.
+can_remove_wall :: proc(i: int) -> bool {
+	if i < 0 || i >= len(g.walls) || g.wave_active {return false}
+	return still_joined(nil, i)
+}
+
+// Takes wall i down, selling its gate, and leaves a gap.
+remove_wall :: proc(i: int) -> bool {
+	if !can_remove_wall(i) {return false}
+	w := g.walls[i]
+	g.money += wall_refund(w)
+	burst_wall(w, w.gate ? COL_GATE : COL_WALL)
+	ordered_remove(&g.walls, i)
+	recompute_flow()
+	return true
+}
+
+// Every gap between two nodes that could be walled, each once.
+gaps :: proc(allocator := context.temp_allocator) -> [dynamic][2][2]int {
+	out := make([dynamic][2][2]int, allocator)
+	add :: proc(out: ^[dynamic][2][2]int, v: [2]int) {
+		// Each edge leaves exactly one of its ends in one of EDGE_DIRS.
+		for d in EDGE_DIRS {
+			if is_gap(v, v + d) {append(out, [2][2]int{v, v + d})}
+		}
+	}
+	for t in g.towers {add(&out, t.vert)}
+	for v in base_corners() {add(&out, v)}
+	return out
 }
 
 gate_refund :: proc() -> int {
@@ -192,23 +282,48 @@ burst_wall :: proc(w: Wall, col: rl.Color) {
 	}
 }
 
+// How far board position p is from the edge between a and b, if it's
+// alongside it rather than past an end.
+edge_dist :: proc(p: Vec2, a, b: [2]int) -> (d: f32, ok: bool) {
+	pa, pb := vertex_pos(a), vertex_pos(b)
+	ab := pb - pa
+	t := rl.Vector2DotProduct(p - pa, ab) / rl.Vector2DotProduct(ab, ab)
+	if t < 0 || t > 1 {return}
+	return rl.Vector2Distance(p, pa + ab * t), true
+}
+
+// Is p close enough to a node that a tap there is for the node?
+near_post :: proc(p: Vec2) -> bool {
+	v, vd := vertex_near(p)
+	return is_post(v) && vd <= tower_hit()
+}
+
 // Wall under the given board position, or -1. Points close to a node pick
 // the node instead.
 wall_under :: proc(p: Vec2) -> int {
-	v, vd := vertex_near(p)
-	if is_post(v) && vd <= tower_hit() {return -1}
+	if near_post(p) {return -1}
 	best := -1
 	best_d := wall_hit()
 	for w, i in g.walls {
-		a, b := vertex_pos(w.a), vertex_pos(w.b)
-		ab := b - a
-		t := rl.Vector2DotProduct(p - a, ab) / rl.Vector2DotProduct(ab, ab)
-		if t < 0 || t > 1 {continue}
-		d := rl.Vector2Distance(p, a + ab * t)
-		if d <= best_d {
+		if d, ok := edge_dist(p, w.a, w.b); ok && d <= best_d {
 			best_d = d
 			best = i
 		}
 	}
 	return best
+}
+
+// Gap under the given board position. Points close to a node pick the node
+// instead.
+gap_under :: proc(p: Vec2) -> (gap: [2][2]int, ok: bool) {
+	if near_post(p) {return}
+	best_d := wall_hit()
+	for e in gaps() {
+		if d, along := edge_dist(p, e[0], e[1]); along && d <= best_d {
+			best_d = d
+			gap = e
+			ok = true
+		}
+	}
+	return
 }

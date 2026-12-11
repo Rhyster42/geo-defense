@@ -307,6 +307,7 @@ recompute_flow :: proc() {
 		if i == g.base_door {continue}
 		block_edge(base_side(i))
 	}
+	find_sectors()
 
 	for &plane in flow_dist {
 		for &row in plane {row = {-1, -1}}

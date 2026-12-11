@@ -235,6 +235,52 @@ draw_base_pad :: proc(col: rl.Color, beat: f32) {
 	}
 }
 
+// A sector's floor: tinted, with a line just inside its walls.
+draw_sector_floor :: proc(c: Cell) {
+	vs := cell_verts(c)
+	mid := cell_center(c)
+	pts: [3]Vec2
+	for v, i in vs {pts[i] = vertex_pos(v)}
+	fill_triangle(tilt(pts[0]), tilt(pts[1]), tilt(pts[2]), rl.Fade(COL_SECTOR, 0.16))
+	for i in 0 ..< 3 {
+		a := mid + (pts[i] - mid) * 0.72
+		b := mid + (pts[(i + 1) % 3] - mid) * 0.72
+		rl.DrawLineEx(tilt(a), tilt(b), 1.5, rl.Fade(COL_SECTOR, 0.5))
+	}
+}
+
+// One of a sector's buildings (see sector_buildings): a block with lit
+// windows down its front, and a light on top of the tall one.
+draw_sector_building :: proc(b: Sector_Building, seed: f32) {
+	HW :: 5.5 // half its width
+	col := COL_SECTOR
+	draw_prism(b.pos, 4, HW * math.SQRT_TWO, 45, 0, b.h, col, 1, 2)
+	light := rl.ColorLerp(col, rl.WHITE, 0.6)
+	row := 0
+	for y := f32(5); y < b.h - 3; y += 6 {
+		for x, k in ([2]f32{-HW * 0.45, HW * 0.45}) {
+			// A few windows dark, different ones in each building.
+			lit := (row * 2 + k + int(seed * 7)) % 3 != 0
+			s := tilt(b.pos + {x, HW}, y)
+			rl.DrawRectangleRec({s.x - 1, s.y - 1.5, 2, 3}, lit ? light : rl.Fade(light, 0.25))
+		}
+		row += 1
+	}
+	if b.h > 20 {draw_beacon(b.pos, b.h, col, seed)}
+}
+
+// A gap between two nodes that could be walled: dashes on the floor.
+draw_gap :: proc(a, b: Vec2, col: rl.Color) {
+	DASH :: 6
+	sa, sb := tilt(a), tilt(b)
+	l := rl.Vector2Distance(sa, sb)
+	if l <= 0 {return}
+	dir := (sb - sa) / l
+	for d := f32(0); d < l; d += 2 * DASH {
+		rl.DrawLineEx(sa + dir * d, sa + dir * min(d + DASH, l), 2, col)
+	}
+}
+
 // One of the base's walled sides: a sheet as tall as its corner posts.
 draw_base_wall :: proc(a, b: Vec2, col: rl.Color) {
 	draw_sheet(a, b, 0, POST_H, col, 1, 3)
@@ -384,6 +430,7 @@ draw_floor :: proc(beat: f32, base_col: rl.Color, entrance_col: rl.Color) {
 	for v in all_verts {
 		rl.DrawCircleV(tilt(vertex_pos(v)), 2.5, COL_SOCKET)
 	}
+	for c in g.sectors {draw_sector_floor(c)}
 	draw_route_chevrons()
 	draw_entrance(entrance_col, beat)
 	draw_base_pad(base_col, beat)
@@ -437,6 +484,7 @@ Thing_Kind :: enum {
 	Post,
 	Spire,
 	Building,
+	Sector_Building,
 }
 
 Thing :: struct {
@@ -445,6 +493,7 @@ Thing :: struct {
 	i:     int, // into g.towers, g.enemies or g.projectiles, or a building's triangle
 	a, b:  Vec2, // a piece of wall's ends, or a post's position
 	col:   rl.Color,
+	h:     f32, // a sector building's height
 }
 
 draw_world :: proc() {
@@ -480,8 +529,25 @@ draw_world :: proc() {
 
 	// Under the mouse, where tapping it would select it.
 	hover := -1
+	hover_gap: Maybe([2][2]int)
 	if pointing && !view.touch && g.state == .Playing && !g.placing && g.press == .None {
 		hover = wall_under(p)
+		if gap, ok := gap_under(p); ok && hover < 0 {hover_gap = gap}
+	}
+
+	// Between waves, the gaps between nodes that could be walled, and the
+	// one selected as a wall-to-be.
+	if !g.wave_active && !g.placing && g.state == .Playing {
+		for e in gaps() {
+			a, b := inset(vertex_pos(e[0]), vertex_pos(e[1]), post_inset(e[0]) + 4, post_inset(e[1]) + 4)
+			if sel, ok := g.gap_sel.?; ok && sel == e {
+				col := rl.ColorLerp(COL_WALL, rl.WHITE, 0.35 + 0.25 * math.sin(g.time * 6))
+				append(&things, Thing{depth = (a.y + b.y) / 2, kind = .Wall, i = -1, a = a, b = b, col = col})
+				continue
+			}
+			hot := hover_gap != nil && hover_gap.? == e
+			draw_gap(a, b, rl.Fade(COL_WALL, hot ? 0.8 : 0.3))
+		}
 	}
 	for w, i in g.walls {
 		a, b := inset(vertex_pos(w.a), vertex_pos(w.b), post_inset(w.a), post_inset(w.b))
@@ -506,6 +572,11 @@ draw_world :: proc() {
 	for i in 0 ..< 6 {
 		if i == g.base_door {continue}
 		append(&things, Thing{depth = building_pos(i).y, kind = .Building, i = i})
+	}
+	for c, i in g.sectors {
+		for b, k in sector_buildings(c) {
+			append(&things, Thing{depth = b.pos.y, kind = .Sector_Building, i = 2 * i + k, a = b.pos, h = b.h})
+		}
 	}
 	for i in 0 ..< 6 {
 		if i == g.base_door {continue}
@@ -537,7 +608,10 @@ draw_world :: proc() {
 		case .Shot:
 			draw_projectile(g.projectiles[th.i])
 		case .Wall:
-			if g.walls[th.i].gate {
+			if th.i < 0 {
+				// The selected gap.
+				draw_wall(th.a, th.b, th.col, 0.5)
+			} else if g.walls[th.i].gate {
 				draw_gate(th.a, th.b, th.col)
 			} else {
 				draw_wall(th.a, th.b, th.col, 1)
@@ -550,6 +624,8 @@ draw_world :: proc() {
 			draw_spire(base_col, beat)
 		case .Building:
 			draw_building(th.i, base_col)
+		case .Sector_Building:
+			draw_sector_building({th.a, th.h}, f32(th.i) * 0.37)
 		}
 	}
 

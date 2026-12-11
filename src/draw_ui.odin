@@ -48,7 +48,9 @@ rect_mid :: proc(r: rl.Rectangle) -> Vec2 {
 
 draw_ui :: proc() {
 	draw_corners()
-	if g.wall_sel >= 0 {
+	if g.gap_sel != nil {
+		draw_gap_popup()
+	} else if g.wall_sel >= 0 {
 		draw_wall_popup()
 	} else if g.selected >= 0 {
 		draw_tower_popup()
@@ -197,14 +199,32 @@ draw_node_popup :: proc(r: rl.Rectangle) {
 	draw_button(rr, COL_RED, can_remove, can_remove && hot(rr))
 	keys: cstring = view.touch ? "" : "[S] "
 	remove_label := fmt.ctprintf("%sREMOVE", keys)
-	// Its wall's gate is sold along with it.
+	// Its walls' gates are sold along with it, and bought walls.
 	if refund := node_refund(g.selected); refund > 0 {remove_label = fmt.ctprintf("%sREMOVE  +$%d", keys, refund)}
-	// Nodes further along the branch hang off this one.
-	if !g.wave_active && !can_remove {remove_label = "NOT AT AN END"}
+	// Other nodes are joined to the base only through this one.
+	if !g.wave_active && !can_remove {remove_label = "HOLDS UP NODES"}
 	button_label(rr, remove_label, label_size, can_remove ? COL_TEXT : COL_DIM)
 }
 
-// A wall's popup: turn it into a gate, or a gate back into a wall.
+// A gap's popup: wall it.
+draw_gap_popup :: proc() {
+	gap := g.gap_sel.?
+	r := popup_rect()
+	rl.DrawRectangleRec(r, rl.Fade(COL_PANEL, 0.95))
+	rl.DrawRectangleLinesEx(r, 2, COL_WALL)
+	text("GAP", i32(r.x) + 14, i32(r.y) + 12, fs(22, 26), COL_WALL)
+	if !compact() {
+		text_right("Between two nodes", i32(r.x + r.width) - 14, i32(r.y) + 18, 14, COL_DIM)
+	}
+	br := gap_wall_rect()
+	ok := can_buy_wall(gap[0], gap[1])
+	draw_button(br, COL_WALL, ok, ok && hot(br))
+	label := fmt.ctprintf("%sWALL  $%d", view.touch ? "" : "[W] ", WALL_COST)
+	button_label(br, label, fs(18, 22), ok ? COL_TEXT : COL_DIM)
+}
+
+// A wall's popup: turn it into a gate, or a gate back into a wall, or take
+// it down.
 draw_wall_popup :: proc() {
 	w := g.walls[g.wall_sel]
 	col := w.gate ? COL_GATE : COL_WALL
@@ -227,6 +247,17 @@ draw_wall_popup :: proc() {
 		label = fmt.ctprintf("%sGATE  $%d", view.touch ? "" : "[G] ", GATE_COST)
 	}
 	button_label(gr, label, fs(18, 22), ok ? COL_TEXT : COL_DIM)
+
+	rr := remove_wall_rect()
+	can_remove := can_remove_wall(g.wall_sel)
+	draw_button(rr, COL_RED, can_remove, can_remove && hot(rr))
+	// S sells the gate first, when there is one.
+	keys: cstring = view.touch || w.gate ? "" : "[S] "
+	remove_label := fmt.ctprintf("%sREMOVE", keys)
+	if refund := wall_refund(w); refund > 0 {remove_label = fmt.ctprintf("%sREMOVE  +$%d", keys, refund)}
+	// A node is joined to the base only through this wall.
+	if !g.wave_active && !can_remove {remove_label = "HOLDS UP NODES"}
+	button_label(rr, remove_label, fs(18, 22), can_remove ? COL_TEXT : COL_DIM)
 }
 
 draw_upgrade_popup :: proc(r: rl.Rectangle, t: Tower) {
@@ -300,10 +331,10 @@ draw_help :: proc() {
 		"NODES: place one next to your base or a node,",
 		fmt.ctprintf("and a wall joins it to the nearest. Get %d to", NODES_START),
 		fmt.ctprintf("start and %d more each wave. %s a node to build", NODES_PER_WAVE, tap),
-		"a tower or remove it (only at a line's end).",
-		fmt.ctprintf("%s a tower to upgrade or sell it.", tap),
-		fmt.ctprintf("%s a wall to make it a gate ($%d): enemies", tap, GATE_COST),
-		"walk through it, but it still joins your nodes.",
+		"a tower or remove it, a tower to upgrade or sell.",
+		fmt.ctprintf("%s a wall for a gate ($%d) enemies walk through,", tap, GATE_COST),
+		fmt.ctprintf("or a gap between nodes to wall it ($%d).", WALL_COST),
+		"Wall in a triangle all round to make a SECTOR.",
 		fmt.ctprintf("%s to zoom in. Drag empty board to move it.", view.touch ? "Pinch" : "Scroll"),
 		"",
 		"Build between waves, and leave enemies a way in.",
@@ -318,8 +349,8 @@ draw_help :: proc() {
 	}
 	if !view.touch {
 		y += 10
-		text("KEYS  N node   1 2 3 towers   G gate   SPACE wave   F speed", x, y, fs(18, 22), COL_DIM)
-		text("U upgrade   S sell/remove   H help   R restart   ESC cancel", x, y + fs(26, 30), fs(18, 22), COL_DIM)
+		text("KEYS  N node   1 2 3 towers   G gate   W wall   SPACE wave", x, y, fs(18, 22), COL_DIM)
+		text("U upgrade   S sell/remove   F speed   H help   R restart   ESC cancel", x, y + fs(26, 30), fs(18, 22), COL_DIM)
 	}
 }
 

@@ -57,10 +57,14 @@ build_selected :: proc(k: Tower_Kind) {
 }
 
 // Sells the selected tower, leaving its node, removes the selected node, or
-// sells the selected wall's gate.
+// sells the selected wall's gate, or takes the wall down if it has none.
 sell_selected :: proc() {
 	if g.wall_sel >= 0 {
-		sell_gate(g.wall_sel)
+		if g.walls[g.wall_sel].gate {
+			sell_gate(g.wall_sel)
+		} else {
+			remove_selected_wall()
+		}
 		return
 	}
 	if g.selected < 0 {return}
@@ -73,6 +77,28 @@ sell_selected :: proc() {
 
 buy_gate_selected :: proc() {
 	if g.wall_sel >= 0 {buy_gate(g.wall_sel)}
+}
+
+remove_selected_wall :: proc() {
+	if g.wall_sel >= 0 && remove_wall(g.wall_sel) {g.wall_sel = -1}
+}
+
+// Walls the selected gap, and selects the new wall, ready for a gate.
+wall_selected_gap :: proc() {
+	gap, ok := g.gap_sel.?
+	if !ok {return}
+	if i := buy_wall(gap[0], gap[1]); i >= 0 {
+		g.gap_sel = nil
+		g.wall_sel = i
+	}
+}
+
+// Selects one thing on the board, dropping whatever was selected before:
+// a node or tower (i into g.towers), a wall (w into g.walls), or a gap.
+select :: proc(i := -1, w := -1, gap: Maybe([2][2]int) = nil) {
+	g.selected = i
+	g.wall_sel = w
+	g.gap_sel = gap
 }
 
 // Opening a menu drops whatever was in progress on the board.
@@ -90,8 +116,7 @@ press_node_button :: proc() {
 	}
 	if g.wave_active || nodes_left() <= 0 {return}
 	g.placing = true
-	g.selected = -1
-	g.wall_sel = -1
+	select()
 }
 
 toggle_speed :: proc() {
@@ -100,8 +125,7 @@ toggle_speed :: proc() {
 
 cancel :: proc() {
 	g.placing = false
-	g.selected = -1
-	g.wall_sel = -1
+	select()
 	g.press = .None
 }
 
@@ -123,6 +147,7 @@ handle_input :: proc() {
 			if rl.IsKeyPressed(.TWO) {build_selected(.Frost)}
 			if rl.IsKeyPressed(.THREE) {build_selected(.Cannon)}
 			if rl.IsKeyPressed(.G) {buy_gate_selected()}
+			if rl.IsKeyPressed(.W) {wall_selected_gap()}
 			if rl.IsKeyPressed(.U) {upgrade_selected()}
 			if rl.IsKeyPressed(.S) {sell_selected()}
 		}
@@ -197,19 +222,29 @@ pointer_pressed :: proc(p: Vec2) {
 		g.press_wall = wi
 		return
 	}
+	// Gaps can only be walled between waves, and only show then.
+	if gap, ok := gap_under(b); ok && !g.wave_active {
+		g.press = .Gap
+		g.press_gap = gap
+		return
+	}
 	// Empty board: deselect, and drag to move the board.
-	g.selected = -1
-	g.wall_sel = -1
+	select()
 	g.press = .Pan
 	g.pan_from = p
 }
 
-// The buttons in the popup beside the selected node, tower or wall.
+// The buttons in the popup beside the selected node, tower, wall or gap.
 press_popup :: proc(p: Vec2) {
+	if g.gap_sel != nil {
+		if rl.CheckCollisionPointRec(p, gap_wall_rect()) {wall_selected_gap()}
+		return
+	}
 	if g.wall_sel >= 0 {
 		if rl.CheckCollisionPointRec(p, gate_rect()) {
-			if g.walls[g.wall_sel].gate {sell_selected()} else {buy_gate_selected()}
+			if g.walls[g.wall_sel].gate {sell_gate(g.wall_sel)} else {buy_gate_selected()}
 		}
+		if rl.CheckCollisionPointRec(p, remove_wall_rect()) {remove_selected_wall()}
 		return
 	}
 	if g.towers[g.selected].kind == .Node {
@@ -245,15 +280,20 @@ pointer_released :: proc(p: Vec2, keep_placing := false) {
 	if press == .Node {
 		if !on_board(p) {return}
 		if v, _ := vertex_near(game_to_board(p)); v == g.press_vert {
-			g.selected = tower_at(v)
-			g.wall_sel = -1
+			select(i = tower_at(v))
 		}
 		return
 	}
 	if press == .Wall {
 		if on_board(p) && wall_under(game_to_board(p)) == g.press_wall {
-			g.wall_sel = g.press_wall
-			g.selected = -1
+			select(w = g.press_wall)
+		}
+		return
+	}
+	if press == .Gap {
+		if !on_board(p) || g.wave_active {return}
+		if gap, ok := gap_under(game_to_board(p)); ok && gap == g.press_gap {
+			select(gap = gap)
 		}
 		return
 	}

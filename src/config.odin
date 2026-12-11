@@ -37,6 +37,9 @@ NODES_PER_WAVE :: 2
 
 // Turning a wall into a gate, which enemies walk through (walls.odin).
 GATE_COST :: 40
+// Walling the gap between two neighbouring nodes, beyond the wall each node
+// comes with (walls.odin). A triangle walled in all round is a sector.
+WALL_COST :: 30
 // Share of what was spent that selling anything gives back.
 SELL_REFUND :: 0.7
 
@@ -54,6 +57,7 @@ COL_PATH :: rl.Color{40, 30, 70, 255}
 COL_PATH_EDGE :: rl.Color{120, 70, 200, 255}
 COL_WALL :: rl.Color{200, 160, 255, 255}
 COL_GATE :: rl.Color{255, 175, 80, 255}
+COL_SECTOR :: rl.Color{90, 230, 200, 255}
 COL_SPAWN :: rl.Color{255, 90, 200, 255}
 COL_TEXT :: rl.Color{225, 230, 255, 255}
 COL_DIM :: rl.Color{130, 135, 175, 255}

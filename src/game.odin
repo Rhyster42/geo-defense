@@ -26,6 +26,7 @@ Game :: struct {
 	projectiles:       [dynamic]Projectile,
 	particles:         [dynamic]Particle,
 	walls:             [dynamic]Wall,
+	sectors:           [dynamic]Cell, // triangles walled in all round (sectors.odin)
 	// How many nodes the player may have on the board (see nodes_left).
 	node_cap:          int,
 	entrance:          Portal,
@@ -33,11 +34,13 @@ Game :: struct {
 	base_door:         int, // the base's one open side (see base_side)
 	selected:          int, // into g.towers, -1 for none
 	wall_sel:          int, // into g.walls, -1 for none; never set with `selected`
+	gap_sel:           Maybe([2][2]int), // an open edge between two nodes; never set with the others
 	placing:           bool, // a node is following the pointer, to be put down
 	// Where the pointer went down, so the release knows what it finishes.
 	press:             Press,
 	press_vert:        [2]int, // the node pressed (Press.Node)
 	press_wall:        int, // the wall pressed (Press.Wall)
+	press_gap:         [2][2]int, // the gap pressed (Press.Gap)
 	// While dragging empty board (Press.Pan): the pointer last frame, in game units.
 	pan_from:          Vec2,
 	menu:              Menu,
@@ -50,6 +53,7 @@ Press :: enum {
 	Node_Button, // the NODE button, which a node can be dragged out of
 	Node, // a node on the board, which a release on selects
 	Wall, // a wall, the same
+	Gap, // an open edge between two nodes, the same
 	Pan, // empty board, which moves when dragged
 }
 
@@ -62,6 +66,7 @@ reset_game :: proc() {
 	clear(&g.particles)
 	clear(&g.queue)
 	clear(&g.walls)
+	clear(&g.sectors)
 	g.state = .Playing
 	g.money = 120
 	g.lives = 20
@@ -72,6 +77,7 @@ reset_game :: proc() {
 	g.node_cap = NODES_START
 	g.selected = -1
 	g.wall_sel = -1
+	g.gap_sel = nil
 	g.placing = false
 	g.press = .None
 	g.menu = .None
