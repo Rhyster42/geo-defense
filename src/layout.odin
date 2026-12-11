@@ -12,7 +12,8 @@ import rl "vendor:raylib"
 //
 // Help and settings open in the middle of the screen and pause the game. A
 // tapped node gets a popup beside it with the towers it can become and
-// REMOVE; a tapped tower gets one with UPGRADE and SELL.
+// REMOVE; a tapped tower gets one with UPGRADE and SELL; a tapped wall gets
+// one with GATE, or SELL GATE.
 
 Menu :: enum {
 	None,
@@ -59,17 +60,36 @@ close_rect :: proc(m: Menu) -> rl.Rectangle {
 	return {r.x + r.width - 54, r.y + 10, 44, 44}
 }
 
-// The popup beside the selected node or tower, on whichever side has room,
-// kept on screen and clear of the node itself. It isn't zoomed, but follows
-// the node when the board is.
+popup_open :: proc() -> bool {
+	return g.selected >= 0 || g.wall_sel >= 0
+}
+
+// The popup beside the selected node, tower or wall, on whichever side has
+// room, kept on screen and clear of what it's for. It isn't zoomed, but
+// follows along when the board is.
 popup_rect :: proc() -> rl.Rectangle {
-	if g.selected < 0 {return {}}
+	if !popup_open() {return {}}
 	w, h := f32(fs(230, 270)), f32(fs(184, 214))
-	if g.towers[g.selected].kind == .Node {
-		// A button per tower and one to remove it, under the title.
-		h = popup_title_h() + 4 * popup_button_h() + 3 * POPUP_GAP + 12
+	pos: Vec2 // of the node
+	if g.wall_sel >= 0 {
+		// The title, then GATE or SELL GATE.
+		h = popup_title_h() + popup_button_h() + 12
+		wall := g.walls[g.wall_sel]
+		a, b := board_to_game(vertex_pos(wall.a)), board_to_game(vertex_pos(wall.b))
+		// Above the wall, clear of the nodes standing at its ends, or below
+		// it near the top: beside it would cover the node at one end.
+		clear := 28 * board_view.zoom
+		y := min(a.y, b.y) - clear - h
+		if y < 8 {y = max(a.y, b.y) + clear}
+		x := clamp((a.x + b.x) / 2 - w / 2, 8, SCREEN_W - 8 - w)
+		return {x, clamp(y, 8, SCREEN_H - 8 - h), w, h}
+	} else {
+		if g.towers[g.selected].kind == .Node {
+			// A button per tower and one to remove it, under the title.
+			h = popup_title_h() + 4 * popup_button_h() + 3 * POPUP_GAP + 12
+		}
+		pos = board_to_game(vertex_pos(g.towers[g.selected].vert))
 	}
-	pos := board_to_game(vertex_pos(g.towers[g.selected].vert))
 	gap := 36 * board_view.zoom
 	x := pos.x + gap
 	if x + w > SCREEN_W - 8 {x = pos.x - gap - w}
@@ -103,6 +123,11 @@ build_rect :: proc(k: Tower_Kind) -> rl.Rectangle {
 
 remove_rect :: proc() -> rl.Rectangle {
 	return node_popup_button(len(TOWER_KINDS))
+}
+
+// A wall's popup has the one button: GATE, or SELL GATE on a gate.
+gate_rect :: proc() -> rl.Rectangle {
+	return node_popup_button(0)
 }
 
 upgrade_rect :: proc() -> rl.Rectangle {
@@ -141,7 +166,7 @@ over_ui :: proc(p: Vec2) -> bool {
 	for r in corner_rects() {
 		if rl.CheckCollisionPointRec(p, r) {return true}
 	}
-	return g.selected >= 0 && rl.CheckCollisionPointRec(p, popup_rect())
+	return popup_open() && rl.CheckCollisionPointRec(p, popup_rect())
 }
 
 on_board :: proc(p: Vec2) -> bool {

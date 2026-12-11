@@ -128,7 +128,7 @@ sell_tower :: proc(i: int) -> bool {
 }
 
 sell_value :: proc(t: Tower) -> int {
-	return int(f32(t.spent) * 0.7)
+	return int(f32(t.spent) * SELL_REFUND)
 }
 
 update_towers :: proc(dt: f32) {

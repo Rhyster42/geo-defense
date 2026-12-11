@@ -106,7 +106,7 @@ lay_wall :: proc(t: ^testing.T, a, b: [2]int, loc := #caller_location) {
 		if is_base_side(u, v) {continue}
 		testing.expectf(t, can_make_wall(u, v), "no wall can go from %v to %v", u, v, loc = loc)
 		lo, hi := wall_ends(u, v)
-		append(&g.walls, Wall{lo, hi})
+		append(&g.walls, Wall{a = lo, b = hi})
 	}
 	recompute_flow()
 }
@@ -691,6 +691,71 @@ enemy_reaching_the_base_costs_a_life :: proc(t: ^testing.T) {
 	testing.expect(t, g.leak_flash > 0, "the base flashes when hit")
 }
 
+@(test)
+gates_let_enemies_through_but_keep_the_branch :: proc(t: ^testing.T) {
+	setup(money = 100)
+	defer teardown()
+
+	// Shut the door off, as above.
+	a, b := base_side(g.base_door)
+	testing.expect(t, chain(a, {0, 1}, 2))
+	testing.expect(t, chain(b, {-1, 1}, 2))
+	testing.expect(t, !route_ok)
+
+	// A gate on the first wall down from the door opens the way in.
+	wi := wall_index(a, a + {0, 1})
+	testing.expect(t, buy_gate(wi))
+	testing.expect_value(t, g.money, 100 - GATE_COST)
+	testing.expect(t, crossable(t, a, a + {0, 1}))
+	expect_valid_route(t)
+	testing.expect(t, can_start_wave())
+	testing.expect(t, !buy_gate(wi), "already a gate")
+
+	// It still joins the nodes beyond it: the branch carries on from there.
+	testing.expect(t, place_node({0, 5}, a + {0, 1}))
+	testing.expect(t, !can_remove_node(tower_at(a + {0, 1})), "nodes still hang off it")
+	expect_layout_consistent(t)
+	expect_nodes_branch_from_base(t)
+
+	// Not during a wave, and not without the money.
+	g.wave_active = true
+	testing.expect(t, !sell_gate(wi))
+	testing.expect(t, !buy_gate(wall_index(b, b + {-1, 1})))
+	g.wave_active = false
+	g.money = GATE_COST - 1
+	testing.expect(t, !buy_gate(wall_index(b, b + {-1, 1})))
+
+	// Selling it gives back the same share as everything else, and shuts
+	// the way again.
+	testing.expect(t, sell_gate(wi))
+	testing.expect_value(t, g.money, GATE_COST - 1 + int(f32(GATE_COST) * SELL_REFUND))
+	testing.expect(t, !g.walls[wi].gate)
+	testing.expect(t, !route_ok)
+	testing.expect(t, !sell_gate(wi), "not a gate any more")
+}
+
+@(test)
+removing_a_node_sells_its_gate :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	testing.expect(t, chain({0, 2}, {0, -1}, 2))
+	testing.expect(t, buy_gate(wall_index({0, 1}, {0, 0})))
+	testing.expect(t, buy_gate(wall_index({0, 2}, {0, 1})))
+	testing.expect_value(t, node_refund(tower_at({0, 0})), int(f32(GATE_COST) * SELL_REFUND))
+
+	money := g.money
+	testing.expect(t, remove_node(tower_at({0, 0})))
+	testing.expect_value(t, g.money, money + int(f32(GATE_COST) * SELL_REFUND))
+	testing.expect_value(t, len(g.walls), 1)
+	testing.expect(t, g.walls[0].gate, "the other gate stays")
+	expect_layout_consistent(t)
+
+	// A node with a plain wall gives nothing back.
+	testing.expect(t, sell_gate(0))
+	testing.expect_value(t, node_refund(tower_at({0, 1})), 0)
+}
+
 // --- Economy and rules -------------------------------------------------------
 
 @(test)
@@ -1106,6 +1171,60 @@ node_popup_builds_and_removes :: proc(t: ^testing.T) {
 				if kind == .Node {
 					last := remove_rect()
 					testing.expect(t, last.y + last.height <= r.y + r.height, "REMOVE fits in the popup")
+				}
+			}
+		}
+	}
+}
+
+@(test)
+tapping_a_wall_buys_and_sells_its_gate :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	testing.expect(t, place_node({1, 1}, {0, 2}))
+	mid := (spot({1, 1}) + spot({0, 2})) / 2
+	tap(mid)
+	testing.expect_value(t, g.wall_sel, 0)
+	testing.expect_value(t, g.selected, -1)
+
+	money := g.money
+	tap(rect_center(gate_rect()))
+	testing.expect(t, g.walls[0].gate)
+	testing.expect_value(t, g.money, money - GATE_COST)
+	testing.expect_value(t, g.wall_sel, 0)
+	tap(rect_center(gate_rect()))
+	testing.expect(t, !g.walls[0].gate)
+	testing.expect_value(t, g.money, money - GATE_COST + int(f32(GATE_COST) * SELL_REFUND))
+
+	// Close to a node picks the node, and selecting one drops the other.
+	tap(spot({1, 1}) + {4, 0})
+	testing.expect_value(t, g.selected, 0)
+	testing.expect_value(t, g.wall_sel, -1)
+	tap(mid)
+	testing.expect_value(t, g.selected, -1)
+	testing.expect_value(t, g.wall_sel, 0)
+	// Empty board drops it.
+	tap(spot({-4, 0}))
+	testing.expect_value(t, g.wall_sel, -1)
+
+	// Wherever the wall is, the popup stays on screen and off the wall and
+	// the nodes at its ends.
+	g.wall_sel = 0
+	for compact_screen in ([]bool{false, true}) {
+		view.dpr = compact_screen ? 4 : 1
+		for v in all_verts {
+			for d in EDGE_DIRS {
+				if !in_verts(v + d) {continue}
+				g.walls[0] = Wall{a = v, b = v + d}
+				r := popup_rect()
+				testing.expectf(t, r.x >= 0 && r.y >= 0 && r.x + r.width <= SCREEN_W && r.y + r.height <= SCREEN_H, "popup for %v is off screen", g.walls[0])
+				// The ends, the middle, and the tops of the nodes (unzoomed,
+				// heights are game units up the screen).
+				top := Vec2{0, NODE_H + 4}
+				for p in ([]Vec2{spot(v), spot(v + d), (spot(v) + spot(v + d)) / 2, spot(v) - top, spot(v + d) - top}) {
+					nearest := Vec2{clamp(p.x, r.x, r.x + r.width), clamp(p.y, r.y, r.y + r.height)}
+					testing.expectf(t, rl.Vector2Distance(p, nearest) > 8, "popup covers %v of wall %v", p, g.walls[0])
 				}
 			}
 		}

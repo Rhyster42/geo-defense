@@ -19,6 +19,7 @@ TOWER_DECK :: 9 // top of a tower's platform
 TOWER_TOP :: 20 // top of its turret
 POST_H :: 14 // the base's corner posts
 NODE_H :: 13 // the pylon of a node the player placed
+GATE_H :: 17 // a gate's posts
 ENEMY_HOVER :: 8
 SHOT_H :: 15
 CANNON_ARC :: 40 // how much higher a cannon shell flies halfway along
@@ -95,6 +96,24 @@ draw_wall :: proc(a, b: Vec2, col: rl.Color, alpha: f32) {
 	rl.DrawLineEx(tilt(a), tilt(b), 14, rl.Fade(col, 0.12 * alpha))
 	draw_sheet(a, b, 0, WALL_H, col, alpha, 4)
 	rl.DrawLineEx(tilt(a, WALL_H), tilt(b, WALL_H), 1.5, rl.Fade(rl.WHITE, 0.7 * alpha))
+}
+
+// A gate between two board positions: the wall with its middle open, a
+// post either side of the opening, and a beam across their tops.
+draw_gate :: proc(a, b: Vec2, col: rl.Color) {
+	OPEN :: 0.22 // half the opening, as a share of the length
+	l, r := linalg.lerp(a, b, 0.5 - OPEN), linalg.lerp(a, b, 0.5 + OPEN)
+	rl.DrawLineEx(tilt(a), tilt(b), 14, rl.Fade(col, 0.18))
+	for half in ([2][2]Vec2{{a, l}, {r, b}}) {
+		draw_sheet(half[0], half[1], 0, WALL_H, col, 1, 4)
+		rl.DrawLineEx(tilt(half[0], WALL_H), tilt(half[1], WALL_H), 1.5, rl.Fade(rl.WHITE, 0.7))
+	}
+	// The posts, the far one first.
+	posts := [2]Vec2{l, r}
+	if r.y < l.y {posts = {r, l}}
+	draw_prism(posts[0], 4, 3.5, 45, 0, GATE_H, col, 1, 2)
+	line(tilt(l, GATE_H), tilt(r, GATE_H), 2, rl.Fade(col, 0.8))
+	draw_prism(posts[1], 4, 3.5, 45, 0, GATE_H, col, 1, 2)
 }
 
 // How far short of a node a wall stops, so it meets the side of whatever is
@@ -459,9 +478,20 @@ draw_world :: proc() {
 
 	things := make([dynamic]Thing, context.temp_allocator)
 
-	for w in g.walls {
+	// Under the mouse, where tapping it would select it.
+	hover := -1
+	if pointing && !view.touch && g.state == .Playing && !g.placing && g.press == .None {
+		hover = wall_under(p)
+	}
+	for w, i in g.walls {
 		a, b := inset(vertex_pos(w.a), vertex_pos(w.b), post_inset(w.a), post_inset(w.b))
-		append(&things, Thing{depth = (a.y + b.y) / 2, kind = .Wall, a = a, b = b, col = COL_WALL})
+		col := w.gate ? COL_GATE : COL_WALL
+		if i == g.wall_sel {
+			col = rl.ColorLerp(col, rl.WHITE, 0.35 + 0.25 * math.sin(g.time * 6))
+		} else if i == hover {
+			col = rl.ColorLerp(col, rl.WHITE, 0.5)
+		}
+		append(&things, Thing{depth = (a.y + b.y) / 2, kind = .Wall, i = i, a = a, b = b, col = col})
 	}
 	for t, i in g.towers {
 		append(&things, Thing{depth = vertex_pos(t.vert).y, kind = .Tower, i = i})
@@ -507,7 +537,11 @@ draw_world :: proc() {
 		case .Shot:
 			draw_projectile(g.projectiles[th.i])
 		case .Wall:
-			draw_wall(th.a, th.b, th.col, 1)
+			if g.walls[th.i].gate {
+				draw_gate(th.a, th.b, th.col)
+			} else {
+				draw_wall(th.a, th.b, th.col, 1)
+			}
 		case .Base_Wall:
 			draw_base_wall(th.a, th.b, base_col)
 		case .Post:

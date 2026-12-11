@@ -56,14 +56,23 @@ build_selected :: proc(k: Tower_Kind) {
 	if g.selected >= 0 {build_tower(g.selected, k)}
 }
 
-// Sells the selected tower, leaving its node, or removes the selected node.
+// Sells the selected tower, leaving its node, removes the selected node, or
+// sells the selected wall's gate.
 sell_selected :: proc() {
+	if g.wall_sel >= 0 {
+		sell_gate(g.wall_sel)
+		return
+	}
 	if g.selected < 0 {return}
 	if g.towers[g.selected].kind != .Node {
 		sell_tower(g.selected)
 	} else if remove_node(g.selected) {
 		g.selected = -1
 	}
+}
+
+buy_gate_selected :: proc() {
+	if g.wall_sel >= 0 {buy_gate(g.wall_sel)}
 }
 
 // Opening a menu drops whatever was in progress on the board.
@@ -82,6 +91,7 @@ press_node_button :: proc() {
 	if g.wave_active || nodes_left() <= 0 {return}
 	g.placing = true
 	g.selected = -1
+	g.wall_sel = -1
 }
 
 toggle_speed :: proc() {
@@ -91,6 +101,7 @@ toggle_speed :: proc() {
 cancel :: proc() {
 	g.placing = false
 	g.selected = -1
+	g.wall_sel = -1
 	g.press = .None
 }
 
@@ -111,6 +122,7 @@ handle_input :: proc() {
 			if rl.IsKeyPressed(.ONE) {build_selected(.Pulse)}
 			if rl.IsKeyPressed(.TWO) {build_selected(.Frost)}
 			if rl.IsKeyPressed(.THREE) {build_selected(.Cannon)}
+			if rl.IsKeyPressed(.G) {buy_gate_selected()}
 			if rl.IsKeyPressed(.U) {upgrade_selected()}
 			if rl.IsKeyPressed(.S) {sell_selected()}
 		}
@@ -161,7 +173,7 @@ pointer_pressed :: proc(p: Vec2) {
 	}
 
 	if press_button(p) {return}
-	if g.selected >= 0 && rl.CheckCollisionPointRec(p, popup_rect()) {
+	if popup_open() && rl.CheckCollisionPointRec(p, popup_rect()) {
 		press_popup(p)
 		return
 	}
@@ -180,14 +192,26 @@ pointer_pressed :: proc(p: Vec2) {
 		g.press_vert = v
 		return
 	}
+	if wi := wall_under(b); wi >= 0 {
+		g.press = .Wall
+		g.press_wall = wi
+		return
+	}
 	// Empty board: deselect, and drag to move the board.
 	g.selected = -1
+	g.wall_sel = -1
 	g.press = .Pan
 	g.pan_from = p
 }
 
-// The buttons in the popup beside the selected node or tower.
+// The buttons in the popup beside the selected node, tower or wall.
 press_popup :: proc(p: Vec2) {
+	if g.wall_sel >= 0 {
+		if rl.CheckCollisionPointRec(p, gate_rect()) {
+			if g.walls[g.wall_sel].gate {sell_selected()} else {buy_gate_selected()}
+		}
+		return
+	}
 	if g.towers[g.selected].kind == .Node {
 		for k in TOWER_KINDS {
 			if rl.CheckCollisionPointRec(p, build_rect(k)) {build_selected(k)}
@@ -222,6 +246,14 @@ pointer_released :: proc(p: Vec2, keep_placing := false) {
 		if !on_board(p) {return}
 		if v, _ := vertex_near(game_to_board(p)); v == g.press_vert {
 			g.selected = tower_at(v)
+			g.wall_sel = -1
+		}
+		return
+	}
+	if press == .Wall {
+		if on_board(p) && wall_under(game_to_board(p)) == g.press_wall {
+			g.wall_sel = g.press_wall
+			g.selected = -1
 		}
 		return
 	}

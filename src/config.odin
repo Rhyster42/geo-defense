@@ -35,6 +35,11 @@ WALL_HIT_TOUCH :: 22
 NODES_START :: 2
 NODES_PER_WAVE :: 2
 
+// Turning a wall into a gate, which enemies walk through (walls.odin).
+GATE_COST :: 40
+// Share of what was spent that selling anything gives back.
+SELL_REFUND :: 0.7
+
 // Seconds the game-over screen ignores taps, so a tap already on its way
 // when the last life goes doesn't restart before the player sees the result.
 RESTART_DELAY :: 1.0
@@ -48,6 +53,7 @@ COL_SOCKET :: rl.Color{70, 70, 130, 255}
 COL_PATH :: rl.Color{40, 30, 70, 255}
 COL_PATH_EDGE :: rl.Color{120, 70, 200, 255}
 COL_WALL :: rl.Color{200, 160, 255, 255}
+COL_GATE :: rl.Color{255, 175, 80, 255}
 COL_SPAWN :: rl.Color{255, 90, 200, 255}
 COL_TEXT :: rl.Color{225, 230, 255, 255}
 COL_DIM :: rl.Color{130, 135, 175, 255}

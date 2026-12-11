@@ -48,7 +48,11 @@ rect_mid :: proc(r: rl.Rectangle) -> Vec2 {
 
 draw_ui :: proc() {
 	draw_corners()
-	if g.selected >= 0 {draw_tower_popup()}
+	if g.wall_sel >= 0 {
+		draw_wall_popup()
+	} else if g.selected >= 0 {
+		draw_tower_popup()
+	}
 	switch g.menu {
 	case .None:
 	case .Settings: draw_settings()
@@ -191,10 +195,38 @@ draw_node_popup :: proc(r: rl.Rectangle) {
 	rr := remove_rect()
 	can_remove := can_remove_node(g.selected)
 	draw_button(rr, COL_RED, can_remove, can_remove && hot(rr))
-	remove_label: cstring = view.touch ? "REMOVE" : "[S] REMOVE"
+	keys: cstring = view.touch ? "" : "[S] "
+	remove_label := fmt.ctprintf("%sREMOVE", keys)
+	// Its wall's gate is sold along with it.
+	if refund := node_refund(g.selected); refund > 0 {remove_label = fmt.ctprintf("%sREMOVE  +$%d", keys, refund)}
 	// Nodes further along the branch hang off this one.
 	if !g.wave_active && !can_remove {remove_label = "NOT AT AN END"}
 	button_label(rr, remove_label, label_size, can_remove ? COL_TEXT : COL_DIM)
+}
+
+// A wall's popup: turn it into a gate, or a gate back into a wall.
+draw_wall_popup :: proc() {
+	w := g.walls[g.wall_sel]
+	col := w.gate ? COL_GATE : COL_WALL
+	r := popup_rect()
+	rl.DrawRectangleRec(r, rl.Fade(COL_PANEL, 0.95))
+	rl.DrawRectangleLinesEx(r, 2, col)
+	text(w.gate ? "GATE" : "WALL", i32(r.x) + 14, i32(r.y) + 12, fs(22, 26), col)
+	if !compact() {
+		text_right(w.gate ? "Open to enemies" : "Blocks enemies", i32(r.x + r.width) - 14, i32(r.y) + 18, 14, COL_DIM)
+	}
+
+	gr := gate_rect()
+	ok := w.gate ? can_sell_gate(g.wall_sel) : can_buy_gate(g.wall_sel)
+	label: cstring
+	if w.gate {
+		draw_button(gr, COL_RED, ok, ok && hot(gr))
+		label = fmt.ctprintf("%sSELL GATE  $%d", view.touch ? "" : "[S] ", gate_refund())
+	} else {
+		draw_button(gr, COL_GATE, ok, ok && hot(gr))
+		label = fmt.ctprintf("%sGATE  $%d", view.touch ? "" : "[G] ", GATE_COST)
+	}
+	button_label(gr, label, fs(18, 22), ok ? COL_TEXT : COL_DIM)
 }
 
 draw_upgrade_popup :: proc(r: rl.Rectangle, t: Tower) {
@@ -266,15 +298,15 @@ draw_help :: proc() {
 		"Lose all 20 and it's game over.",
 		"",
 		"NODES: place one next to your base or a node,",
-		"and a wall joins it to the nearest node. You",
-		fmt.ctprintf("start with %d and get %d more each wave.", NODES_START, NODES_PER_WAVE),
-		fmt.ctprintf("%s a node to build a tower on it, or to remove", tap),
-		fmt.ctprintf("it if it's at the end of a line. %s a tower", tap),
-		"to upgrade it, or sell it back into a node.",
+		fmt.ctprintf("and a wall joins it to the nearest. Get %d to", NODES_START),
+		fmt.ctprintf("start and %d more each wave. %s a node to build", NODES_PER_WAVE, tap),
+		"a tower or remove it (only at a line's end).",
+		fmt.ctprintf("%s a tower to upgrade or sell it.", tap),
+		fmt.ctprintf("%s a wall to make it a gate ($%d): enemies", tap, GATE_COST),
+		"walk through it, but it still joins your nodes.",
 		fmt.ctprintf("%s to zoom in. Drag empty board to move it.", view.touch ? "Pinch" : "Scroll"),
 		"",
-		"Build between waves. Enemies always need a way",
-		"through, so you can't wall the base in.",
+		"Build between waves, and leave enemies a way in.",
 	}
 	size := fs(20, 24)
 	line_h := size + fs(10, 8)
@@ -286,7 +318,7 @@ draw_help :: proc() {
 	}
 	if !view.touch {
 		y += 10
-		text("KEYS  N node   1 2 3 towers   SPACE wave   F speed", x, y, fs(18, 22), COL_DIM)
+		text("KEYS  N node   1 2 3 towers   G gate   SPACE wave   F speed", x, y, fs(18, 22), COL_DIM)
 		text("U upgrade   S sell/remove   H help   R restart   ESC cancel", x, y + fs(26, 30), fs(18, 22), COL_DIM)
 	}
 }

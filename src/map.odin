@@ -300,7 +300,9 @@ can_cross :: proc(s: Side) -> bool {
 // Rebuild blocked edges, distances to the base, and the route. Call after any layout change.
 recompute_flow :: proc() {
 	blocked = {}
-	for w in g.walls {block_edge(w.a, w.b)}
+	for w in g.walls {
+		if !w.gate {block_edge(w.a, w.b)}
+	}
 	for i in 0 ..< 6 {
 		if i == g.base_door {continue}
 		block_edge(base_side(i))

@@ -32,10 +32,12 @@ Game :: struct {
 	base:              [2]int, // cell enemies are trying to reach
 	base_door:         int, // the base's one open side (see base_side)
 	selected:          int, // into g.towers, -1 for none
+	wall_sel:          int, // into g.walls, -1 for none; never set with `selected`
 	placing:           bool, // a node is following the pointer, to be put down
 	// Where the pointer went down, so the release knows what it finishes.
 	press:             Press,
 	press_vert:        [2]int, // the node pressed (Press.Node)
+	press_wall:        int, // the wall pressed (Press.Wall)
 	// While dragging empty board (Press.Pan): the pointer last frame, in game units.
 	pan_from:          Vec2,
 	menu:              Menu,
@@ -47,6 +49,7 @@ Press :: enum {
 	Board,
 	Node_Button, // the NODE button, which a node can be dragged out of
 	Node, // a node on the board, which a release on selects
+	Wall, // a wall, the same
 	Pan, // empty board, which moves when dragged
 }
 
@@ -68,6 +71,7 @@ reset_game :: proc() {
 	g.speed = 1
 	g.node_cap = NODES_START
 	g.selected = -1
+	g.wall_sel = -1
 	g.placing = false
 	g.press = .None
 	g.menu = .None

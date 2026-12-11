@@ -13,8 +13,12 @@ import rl "vendor:raylib"
 // joined back to the base.
 //
 // A node can be built into a tower (towers.odin), and sold back into one.
+//
+// A wall can be bought into a gate, which enemies walk straight through. It
+// still joins its two nodes, so the branch beyond it carries on as before.
 Wall :: struct {
 	a, b: [2]int, // neighbouring vertices, a before b (see vert_less)
+	gate: bool,
 }
 
 wall_index :: proc(a, b: [2]int) -> int {
@@ -90,7 +94,7 @@ place_node :: proc(v, anchor: [2]int) -> bool {
 	if !can_place_node(v) || !is_post(anchor) || !can_make_wall(v, anchor) {return false}
 	append(&g.towers, Tower{kind = .Node, vert = v, level = 1})
 	lo, hi := wall_ends(v, anchor)
-	append(&g.walls, Wall{lo, hi})
+	append(&g.walls, Wall{a = lo, b = hi})
 	recompute_flow()
 	burst(vertex_pos(v), COL_WALL, 12, 180)
 	burst((vertex_pos(v) + vertex_pos(anchor)) / 2, COL_WALL, 6, 120)
@@ -122,19 +126,89 @@ can_remove_node :: proc(i: int) -> bool {
 	return t.kind == .Node && wall_count_at(t.vert) <= 1
 }
 
+// What removing node i gives back: the gate on its wall, if it has one.
+node_refund :: proc(i: int) -> int {
+	v := g.towers[i].vert
+	refund := 0
+	for w in g.walls {
+		if w.gate && (w.a == v || w.b == v) {refund += gate_refund()}
+	}
+	return refund
+}
+
+// Takes node i off, and its wall with it, selling the gate if it's one.
 remove_node :: proc(i: int) -> bool {
 	if !can_remove_node(i) {return false}
+	g.money += node_refund(i)
 	v := g.towers[i].vert
 	for j := len(g.walls) - 1; j >= 0; j -= 1 {
 		w := g.walls[j]
 		if w.a != v && w.b != v {continue}
-		a, b := vertex_pos(w.a), vertex_pos(w.b)
-		for t in 0 ..= 2 {
-			burst(a + (b - a) * (f32(t) / 2), COL_WALL, 3, 120)
-		}
+		burst_wall(w, w.gate ? COL_GATE : COL_WALL)
 		unordered_remove(&g.walls, j)
 	}
 	ordered_remove(&g.towers, i)
 	recompute_flow()
 	return true
+}
+
+gate_refund :: proc() -> int {
+	return int(f32(GATE_COST) * SELL_REFUND)
+}
+
+// Gates go on walls between waves, since they change the route.
+can_buy_gate :: proc(i: int) -> bool {
+	if i < 0 || i >= len(g.walls) || g.wave_active {return false}
+	return !g.walls[i].gate && g.money >= GATE_COST
+}
+
+buy_gate :: proc(i: int) -> bool {
+	if !can_buy_gate(i) {return false}
+	g.money -= GATE_COST
+	g.walls[i].gate = true
+	recompute_flow()
+	burst_wall(g.walls[i], COL_GATE)
+	return true
+}
+
+can_sell_gate :: proc(i: int) -> bool {
+	return i >= 0 && i < len(g.walls) && !g.wave_active && g.walls[i].gate
+}
+
+// Selling a gate leaves a plain wall.
+sell_gate :: proc(i: int) -> bool {
+	if !can_sell_gate(i) {return false}
+	g.money += gate_refund()
+	g.walls[i].gate = false
+	recompute_flow()
+	burst_wall(g.walls[i], COL_WALL)
+	return true
+}
+
+burst_wall :: proc(w: Wall, col: rl.Color) {
+	a, b := vertex_pos(w.a), vertex_pos(w.b)
+	for t in 0 ..= 2 {
+		burst(a + (b - a) * (f32(t) / 2), col, 4, 120)
+	}
+}
+
+// Wall under the given board position, or -1. Points close to a node pick
+// the node instead.
+wall_under :: proc(p: Vec2) -> int {
+	v, vd := vertex_near(p)
+	if is_post(v) && vd <= tower_hit() {return -1}
+	best := -1
+	best_d := wall_hit()
+	for w, i in g.walls {
+		a, b := vertex_pos(w.a), vertex_pos(w.b)
+		ab := b - a
+		t := rl.Vector2DotProduct(p - a, ab) / rl.Vector2DotProduct(ab, ab)
+		if t < 0 || t > 1 {continue}
+		d := rl.Vector2Distance(p, a + ab * t)
+		if d <= best_d {
+			best_d = d
+			best = i
+		}
+	}
+	return best
 }
