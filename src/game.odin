@@ -9,7 +9,7 @@ Game_State :: enum {
 
 Game :: struct {
 	state:             Game_State,
-	money:             int,
+	energy:             int,
 	lives:             int,
 	wave:              int,
 	wave_active:       bool,
@@ -27,6 +27,7 @@ Game :: struct {
 	particles:         [dynamic]Particle,
 	walls:             [dynamic]Wall,
 	sectors:           [dynamic]Cell, // triangles walled in all round (sectors.odin)
+	panels:            [dynamic]Cell, // sectors with a solar panel
 	// How many nodes the player may have on the board (see nodes_left).
 	node_cap:          int,
 	entrance:          Portal,
@@ -35,12 +36,14 @@ Game :: struct {
 	selected:          int, // into g.towers, -1 for none
 	wall_sel:          int, // into g.walls, -1 for none; never set with `selected`
 	gap_sel:           Maybe([2][2]int), // an open edge between two nodes; never set with the others
+	sector_sel:        Maybe(Cell), // a sector; never set with the others
 	placing:           bool, // a node is following the pointer, to be put down
 	// Where the pointer went down, so the release knows what it finishes.
 	press:             Press,
 	press_vert:        [2]int, // the node pressed (Press.Node)
 	press_wall:        int, // the wall pressed (Press.Wall)
 	press_gap:         [2][2]int, // the gap pressed (Press.Gap)
+	press_sector:      Cell, // the sector pressed (Press.Sector)
 	// While dragging empty board (Press.Pan): the pointer last frame, in game units.
 	pan_from:          Vec2,
 	menu:              Menu,
@@ -54,6 +57,7 @@ Press :: enum {
 	Node, // a node on the board, which a release on selects
 	Wall, // a wall, the same
 	Gap, // an open edge between two nodes, the same
+	Sector, // a sector, the same
 	Pan, // empty board, which moves when dragged
 }
 
@@ -67,8 +71,9 @@ reset_game :: proc() {
 	clear(&g.queue)
 	clear(&g.walls)
 	clear(&g.sectors)
+	clear(&g.panels)
 	g.state = .Playing
-	g.money = 120
+	g.energy = 120
 	g.lives = 20
 	g.wave = 0
 	g.wave_active = false
@@ -78,6 +83,7 @@ reset_game :: proc() {
 	g.selected = -1
 	g.wall_sel = -1
 	g.gap_sel = nil
+	g.sector_sel = nil
 	g.placing = false
 	g.press = .None
 	g.menu = .None
@@ -144,7 +150,8 @@ update :: proc(dt: f32) {
 	if g.wave_active && g.queue_idx >= len(g.queue) && len(g.enemies) == 0 {
 		g.wave_active = false
 		if g.lives > 0 {
-			g.money += 20 + g.wave * 5
+			g.energy += 20 + g.wave * 5
+			pay_panels()
 			g.node_cap += NODES_PER_WAVE
 		}
 	}

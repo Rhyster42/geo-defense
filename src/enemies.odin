@@ -113,7 +113,7 @@ cleanup_enemies :: proc() {
 	for i := len(g.enemies) - 1; i >= 0; i -= 1 {
 		e := g.enemies[i]
 		if e.hp <= 0 {
-			g.money += e.reward
+			g.energy += e.reward
 			burst(e.pos, enemy_color(e.kind), 10, 200)
 			unordered_remove(&g.enemies, i)
 		} else if e.hit_base {

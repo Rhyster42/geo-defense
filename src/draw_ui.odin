@@ -48,7 +48,9 @@ rect_mid :: proc(r: rl.Rectangle) -> Vec2 {
 
 draw_ui :: proc() {
 	draw_corners()
-	if g.gap_sel != nil {
+	if g.sector_sel != nil {
+		draw_sector_popup()
+	} else if g.gap_sel != nil {
 		draw_gap_popup()
 	} else if g.wall_sel >= 0 {
 		draw_wall_popup()
@@ -84,13 +86,13 @@ draw_corners :: proc() {
 		text(line, i32(sb.x) + 4, i32(sb.y + sb.height) + 10 + i32(i) * (hs + 4), hs, COL_DIM)
 	}
 
-	// Top right: money, lives, wave and settings.
+	// Top right: energy, lives, wave and settings.
 	big := fs(30, 34)
-	mr := money_rect()
-	money := fmt.ctprintf("%d", g.money)
+	mr := energy_rect()
+	energy := fmt.ctprintf("%d", g.energy)
 	right := mr.x + mr.width
-	rl.DrawPoly({right - f32(rl.MeasureText(money, big)) - 22, mr.y + mr.height / 2}, 4, 13, 0, COL_GOLD)
-	text_right(money, i32(right), i32(mr.y + (mr.height - f32(big)) / 2), big, COL_GOLD)
+	draw_bolt({right - f32(rl.MeasureText(energy, big)) - 20, mr.y + mr.height / 2}, COL_ENERGY)
+	text_right(energy, i32(right), i32(mr.y + (mr.height - f32(big)) / 2), big, COL_ENERGY)
 
 	lr := lives_rect()
 	lives := fmt.ctprintf("%d", g.lives)
@@ -134,6 +136,12 @@ draw_corners :: proc() {
 	button_label(br, start_label, fs(22, 26), can_start ? COL_TEXT : COL_DIM)
 }
 
+// The energy icon: a lightning bolt about 28px tall, made of two triangles.
+draw_bolt :: proc(c: Vec2, col: rl.Color) {
+	fill_triangle(c + {4, -14}, c + {-7, 3}, c + {3, 1}, col)
+	fill_triangle(c + {-3, -1}, c + {7, -3}, c + {-4, 14}, col)
+}
+
 draw_gear :: proc(c: Vec2, col: rl.Color) {
 	for i in 0 ..< 8 {
 		a := f32(i) * 45 * math.RAD_PER_DEG
@@ -171,6 +179,38 @@ draw_tower_popup :: proc() {
 	}
 }
 
+// A button's label on the left and an energy amount on the right: what it
+// costs, or "+N" for what it gives back. With no amount, the label is
+// centred.
+price_label :: proc(r: rl.Rectangle, label: cstring, amount: cstring, size: i32, enabled: bool) {
+	tc := enabled ? COL_TEXT : COL_DIM
+	if amount == "" {
+		button_label(r, label, size, tc)
+		return
+	}
+	y := i32(r.y + (r.height - f32(size)) / 2)
+	text(label, i32(r.x) + 10, y, size, tc)
+	text_right(amount, i32(r.x + r.width) - 10, y, size, enabled ? COL_ENERGY : rl.Fade(COL_ENERGY, 0.5))
+}
+
+// A key's hint before a label, on desktop only: "[S] ".
+key_hint :: proc(key: cstring) -> cstring {
+	return view.touch ? "" : fmt.ctprintf("[%s] ", key)
+}
+
+refund_text :: proc(n: int) -> cstring {
+	return n > 0 ? fmt.ctprintf("+%d", n) : ""
+}
+
+draw_popup_box :: proc(r: rl.Rectangle, col: rl.Color, title, desc: cstring) {
+	rl.DrawRectangleRec(r, rl.Fade(COL_PANEL, 0.95))
+	rl.DrawRectangleLinesEx(r, 2, col)
+	text(title, i32(r.x) + 14, i32(r.y) + 12, fs(22, 26), col)
+	if !compact() && desc != "" {
+		text_right(desc, i32(r.x + r.width) - 14, i32(r.y) + 18, 14, COL_DIM)
+	}
+}
+
 // A node's popup: the towers it can be built into, and REMOVE.
 draw_node_popup :: proc(r: rl.Rectangle) {
 	text("NODE", i32(r.x) + 14, i32(r.y) + 12, fs(22, 26), COL_WALL)
@@ -183,44 +223,40 @@ draw_node_popup :: proc(r: rl.Rectangle) {
 		name := view.touch ? fmt.ctprintf("%s", tower_name(k)) : fmt.ctprintf("[%d] %s", int(k), tower_name(k))
 		x := i32(br.x) + 10
 		right := i32(br.x + br.width) - 10
+		cost := fmt.ctprintf("%d", tower_cost(k))
+		cost_col := ok ? COL_ENERGY : rl.Fade(COL_ENERGY, 0.5)
 		if compact() {
 			// No room for the description at a readable size.
 			y := i32(br.y + (br.height - f32(label_size)) / 2)
 			text(name, x, y, label_size, tc)
-			text_right(fmt.ctprintf("$%d", tower_cost(k)), right, y, label_size, COL_GOLD)
+			text_right(cost, right, y, label_size, cost_col)
 		} else {
 			text(name, x, i32(br.y) + 5, 18, tc)
 			text(tower_desc(k), x, i32(br.y) + 25, 12, COL_DIM)
-			text_right(fmt.ctprintf("$%d", tower_cost(k)), right, i32(br.y + (br.height - 18) / 2), 18, COL_GOLD)
+			text_right(cost, right, i32(br.y + (br.height - 18) / 2), 18, cost_col)
 		}
 	}
 	rr := remove_rect()
 	can_remove := can_remove_node(g.selected)
 	draw_button(rr, COL_RED, can_remove, can_remove && hot(rr))
-	keys: cstring = view.touch ? "" : "[S] "
-	remove_label := fmt.ctprintf("%sREMOVE", keys)
-	// Its walls' gates are sold along with it, and bought walls.
-	if refund := node_refund(g.selected); refund > 0 {remove_label = fmt.ctprintf("%sREMOVE  +$%d", keys, refund)}
+	// Its walls' gates are sold along with it, bought walls, and panels in
+	// sectors they wall in.
+	label := fmt.ctprintf("%sREMOVE", key_hint("S"))
+	amount := refund_text(node_refund(g.selected))
 	// Other nodes are joined to the base only through this one.
-	if !g.wave_active && !can_remove {remove_label = "HOLDS UP NODES"}
-	button_label(rr, remove_label, label_size, can_remove ? COL_TEXT : COL_DIM)
+	if !g.wave_active && !can_remove {label, amount = "HOLDS UP NODES", ""}
+	price_label(rr, label, amount, label_size, can_remove)
 }
 
 // A gap's popup: wall it.
 draw_gap_popup :: proc() {
 	gap := g.gap_sel.?
 	r := popup_rect()
-	rl.DrawRectangleRec(r, rl.Fade(COL_PANEL, 0.95))
-	rl.DrawRectangleLinesEx(r, 2, COL_WALL)
-	text("GAP", i32(r.x) + 14, i32(r.y) + 12, fs(22, 26), COL_WALL)
-	if !compact() {
-		text_right("Between two nodes", i32(r.x + r.width) - 14, i32(r.y) + 18, 14, COL_DIM)
-	}
+	draw_popup_box(r, COL_WALL, "GAP", "Between two nodes")
 	br := gap_wall_rect()
 	ok := can_buy_wall(gap[0], gap[1])
 	draw_button(br, COL_WALL, ok, ok && hot(br))
-	label := fmt.ctprintf("%sWALL  $%d", view.touch ? "" : "[W] ", WALL_COST)
-	button_label(br, label, fs(18, 22), ok ? COL_TEXT : COL_DIM)
+	price_label(br, fmt.ctprintf("%sWALL", key_hint("W")), fmt.ctprintf("%d", WALL_COST), fs(18, 22), ok)
 }
 
 // A wall's popup: turn it into a gate, or a gate back into a wall, or take
@@ -229,35 +265,51 @@ draw_wall_popup :: proc() {
 	w := g.walls[g.wall_sel]
 	col := w.gate ? COL_GATE : COL_WALL
 	r := popup_rect()
-	rl.DrawRectangleRec(r, rl.Fade(COL_PANEL, 0.95))
-	rl.DrawRectangleLinesEx(r, 2, col)
-	text(w.gate ? "GATE" : "WALL", i32(r.x) + 14, i32(r.y) + 12, fs(22, 26), col)
-	if !compact() {
-		text_right(w.gate ? "Open to enemies" : "Blocks enemies", i32(r.x + r.width) - 14, i32(r.y) + 18, 14, COL_DIM)
-	}
+	desc: cstring = w.gate ? "Open to enemies" : "Blocks enemies"
+	// A gate here would open up a sector, selling its panel.
+	if !w.gate && panels_lost(nil, g.wall_sel) > 0 {desc = "Walls in a panel"}
+	draw_popup_box(r, col, w.gate ? "GATE" : "WALL", desc)
 
+	size := fs(18, 22)
 	gr := gate_rect()
 	ok := w.gate ? can_sell_gate(g.wall_sel) : can_buy_gate(g.wall_sel)
-	label: cstring
 	if w.gate {
 		draw_button(gr, COL_RED, ok, ok && hot(gr))
-		label = fmt.ctprintf("%sSELL GATE  $%d", view.touch ? "" : "[S] ", gate_refund())
+		price_label(gr, fmt.ctprintf("%sSELL GATE", key_hint("S")), refund_text(gate_refund()), size, ok)
 	} else {
 		draw_button(gr, COL_GATE, ok, ok && hot(gr))
-		label = fmt.ctprintf("%sGATE  $%d", view.touch ? "" : "[G] ", GATE_COST)
+		price_label(gr, fmt.ctprintf("%sGATE", key_hint("G")), fmt.ctprintf("%d", GATE_COST), size, ok)
 	}
-	button_label(gr, label, fs(18, 22), ok ? COL_TEXT : COL_DIM)
 
 	rr := remove_wall_rect()
 	can_remove := can_remove_wall(g.wall_sel)
 	draw_button(rr, COL_RED, can_remove, can_remove && hot(rr))
 	// S sells the gate first, when there is one.
-	keys: cstring = view.touch || w.gate ? "" : "[S] "
-	remove_label := fmt.ctprintf("%sREMOVE", keys)
-	if refund := wall_refund(w); refund > 0 {remove_label = fmt.ctprintf("%sREMOVE  +$%d", keys, refund)}
+	label := fmt.ctprintf("%sREMOVE", w.gate ? "" : key_hint("S"))
+	amount := refund_text(wall_remove_refund(g.wall_sel))
 	// A node is joined to the base only through this wall.
-	if !g.wave_active && !can_remove {remove_label = "HOLDS UP NODES"}
-	button_label(rr, remove_label, fs(18, 22), can_remove ? COL_TEXT : COL_DIM)
+	if !g.wave_active && !can_remove {label, amount = "HOLDS UP NODES", ""}
+	price_label(rr, label, amount, size, can_remove)
+}
+
+// A sector's popup: a solar panel to buy, or sell.
+draw_sector_popup :: proc() {
+	c := g.sector_sel.?
+	r := popup_rect()
+	panel := has_panel(c)
+	desc: cstring = panel ? fmt.ctprintf("+%d each wave", PANEL_ENERGY) : "Walled in"
+	draw_popup_box(r, COL_SECTOR, "SECTOR", desc)
+	br := panel_rect()
+	size := fs(18, 22)
+	if panel {
+		ok := can_sell_panel(c)
+		draw_button(br, COL_RED, ok, ok && hot(br))
+		price_label(br, fmt.ctprintf("%sSELL PANEL", key_hint("S")), refund_text(panel_refund()), size, ok)
+	} else {
+		ok := can_buy_panel(c)
+		draw_button(br, COL_ENERGY, ok, ok && hot(br))
+		price_label(br, fmt.ctprintf("%sSOLAR PANEL", key_hint("P")), fmt.ctprintf("%d", PANEL_COST), size, ok)
+	}
 }
 
 draw_upgrade_popup :: proc(r: rl.Rectangle, t: Tower) {
@@ -277,25 +329,19 @@ draw_upgrade_popup :: proc(r: rl.Rectangle, t: Tower) {
 
 	label_size := fs(18, 22)
 	cost := upgrade_cost(t)
-	can_up := t.level < 3 && g.money >= cost
+	can_up := t.level < 3 && g.energy >= cost
 	ur := upgrade_rect()
 	draw_button(ur, col, can_up, can_up && hot(ur))
-	up_label: cstring
 	if t.level >= 3 {
-		up_label = "MAX LEVEL"
-	} else if view.touch {
-		up_label = fmt.ctprintf("UPGRADE  $%d", cost)
+		price_label(ur, "MAX LEVEL", "", label_size, false)
 	} else {
-		up_label = fmt.ctprintf("[U] UPGRADE  $%d", cost)
+		price_label(ur, fmt.ctprintf("%sUPGRADE", key_hint("U")), fmt.ctprintf("%d", cost), label_size, can_up)
 	}
-	button_label(ur, up_label, label_size, can_up ? COL_TEXT : COL_DIM)
 
 	sr := sell_rect()
 	can_sell := !g.wave_active
 	draw_button(sr, COL_RED, can_sell, can_sell && hot(sr))
-	refund := sell_value(t)
-	sell_label := view.touch ? fmt.ctprintf("SELL  $%d", refund) : fmt.ctprintf("[S] SELL  $%d", refund)
-	button_label(sr, sell_label, label_size, can_sell ? COL_TEXT : COL_DIM)
+	price_label(sr, fmt.ctprintf("%sSELL", key_hint("S")), refund_text(sell_value(t)), label_size, can_sell)
 }
 
 // Help and settings pause the game; the board dims behind them.
@@ -332,11 +378,12 @@ draw_help :: proc() {
 		fmt.ctprintf("and a wall joins it to the nearest. Get %d to", NODES_START),
 		fmt.ctprintf("start and %d more each wave. %s a node to build", NODES_PER_WAVE, tap),
 		"a tower or remove it, a tower to upgrade or sell.",
-		fmt.ctprintf("%s a wall for a gate ($%d) enemies walk through,", tap, GATE_COST),
-		fmt.ctprintf("or a gap between nodes to wall it ($%d).", WALL_COST),
-		"Wall in a triangle all round to make a SECTOR.",
+		fmt.ctprintf("%s a wall for a gate (%d) enemies walk through,", tap, GATE_COST),
+		fmt.ctprintf("or a gap between nodes to wall it (%d).", WALL_COST),
+		"Wall in a triangle all round to make a SECTOR,",
+		fmt.ctprintf("and %s it for a solar panel (%d): +%d energy", view.touch ? "tap" : "click", PANEL_COST, PANEL_ENERGY),
+		"each wave. Enemies drop energy too.",
 		fmt.ctprintf("%s to zoom in. Drag empty board to move it.", view.touch ? "Pinch" : "Scroll"),
-		"",
 		"Build between waves, and leave enemies a way in.",
 	}
 	size := fs(20, 24)
@@ -349,7 +396,7 @@ draw_help :: proc() {
 	}
 	if !view.touch {
 		y += 10
-		text("KEYS  N node   1 2 3 towers   G gate   W wall   SPACE wave", x, y, fs(18, 22), COL_DIM)
+		text("KEYS  N node   1 2 3 towers   G gate   W wall   P panel   SPACE wave", x, y, fs(18, 22), COL_DIM)
 		text("U upgrade   S sell/remove   F speed   H help   R restart   ESC cancel", x, y + fs(26, 30), fs(18, 22), COL_DIM)
 	}
 }

@@ -269,6 +269,36 @@ draw_sector_building :: proc(b: Sector_Building, seed: f32) {
 	if b.h > 20 {draw_beacon(b.pos, b.h, col, seed)}
 }
 
+// A solar panel (see panel_pos): a dark blue sheet up on a post, above the
+// walls round it, tipped up at the back to face the viewer, with a glint
+// sweeping across it.
+draw_panel :: proc(pos: Vec2, seed: f32) {
+	PW, PD :: 11, 6 // half its width and depth
+	LO, HI :: 14, 21 // heights of its front and back edges
+	cell_col := rl.Color{70, 120, 255, 255}
+	at :: proc(pos: Vec2, x, y: f32) -> Vec2 {
+		// x across, y from the back (-1) to the front (1).
+		return tilt(pos + {x * PW, y * PD}, HI + (LO - HI) * (y + 1) / 2)
+	}
+	fill_floor_circle(pos, 12, rl.Fade(COL_ENERGY, 0.10))
+	line(tilt(pos), tilt(pos, (LO + HI) / 2), 2, rl.Fade(COL_SECTOR, 0.8))
+	bl, br, fr, fl := at(pos, -1, -1), at(pos, 1, -1), at(pos, 1, 1), at(pos, -1, 1)
+	fill_quad(bl, br, fr, fl, rl.Fade(cell_col, 0.55))
+	// The grid of cells.
+	for x in ([]f32{-1.0 / 3, 1.0 / 3}) {
+		rl.DrawLineEx(at(pos, x, -1), at(pos, x, 1), 1, rl.Fade(cell_col, 0.9))
+	}
+	rl.DrawLineEx(at(pos, -1, 0), at(pos, 1, 0), 1, rl.Fade(cell_col, 0.9))
+	// The glint, every few seconds.
+	t := math.mod(g.time * 0.5 + seed, 2)
+	if t < 1 {
+		gx := -1 + 2 * t
+		rl.DrawLineEx(at(pos, gx, -1), at(pos, gx, 1), 2, rl.Fade(rl.WHITE, 0.7 * math.sin(t * math.PI)))
+	}
+	outline := rl.ColorLerp(cell_col, COL_ENERGY, 0.5)
+	for e in ([4][2]Vec2{{bl, br}, {br, fr}, {fr, fl}, {fl, bl}}) {line(e[0], e[1], 1.5, outline)}
+}
+
 // A gap between two nodes that could be walled: dashes on the floor.
 draw_gap :: proc(a, b: Vec2, col: rl.Color) {
 	DASH :: 6
@@ -485,6 +515,7 @@ Thing_Kind :: enum {
 	Spire,
 	Building,
 	Sector_Building,
+	Panel,
 }
 
 Thing :: struct {
@@ -516,6 +547,18 @@ draw_world :: proc() {
 		pos := vertex_pos(t.vert)
 		if t.kind != .Node {draw_range(pos, tower_stats(t.kind, t.level).range, tower_color(t.kind))}
 		floor_ring(pos, t.kind == .Node ? 20 : 28, 2, rl.WHITE)
+	}
+
+	// The selected sector's outline, just inside its walls.
+	if c, ok := g.sector_sel.?; ok {
+		vs := cell_verts(c)
+		mid := cell_center(c)
+		col := rl.ColorLerp(COL_SECTOR, rl.WHITE, 0.35 + 0.25 * math.sin(g.time * 6))
+		for i in 0 ..< 3 {
+			a := mid + (vertex_pos(vs[i]) - mid) * 0.8
+			b := mid + (vertex_pos(vs[(i + 1) % 3]) - mid) * 0.8
+			line(tilt(a), tilt(b), 2.5, col)
+		}
 	}
 
 	// While placing, every spot that could take a node.
@@ -578,6 +621,10 @@ draw_world :: proc() {
 			append(&things, Thing{depth = b.pos.y, kind = .Sector_Building, i = 2 * i + k, a = b.pos, h = b.h})
 		}
 	}
+	for c, i in g.panels {
+		pos := panel_pos(c)
+		append(&things, Thing{depth = pos.y, kind = .Panel, i = i, a = pos})
+	}
 	for i in 0 ..< 6 {
 		if i == g.base_door {continue}
 		va, vb := base_side(i)
@@ -626,6 +673,8 @@ draw_world :: proc() {
 			draw_building(th.i, base_col)
 		case .Sector_Building:
 			draw_sector_building({th.a, th.h}, f32(th.i) * 0.37)
+		case .Panel:
+			draw_panel(th.a, f32(th.i) * 0.61)
 		}
 	}
 

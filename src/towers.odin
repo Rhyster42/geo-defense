@@ -103,14 +103,14 @@ tower_at :: proc(v: [2]int) -> int {
 // they never block enemies; only walls do.
 can_build_tower :: proc(i: int, k: Tower_Kind) -> bool {
 	if i < 0 || i >= len(g.towers) || g.wave_active || k == .Node {return false}
-	return g.towers[i].kind == .Node && g.money >= tower_cost(k)
+	return g.towers[i].kind == .Node && g.energy >= tower_cost(k)
 }
 
 build_tower :: proc(i: int, k: Tower_Kind) -> bool {
 	if !can_build_tower(i, k) {return false}
 	t := &g.towers[i]
 	cost := tower_cost(k)
-	g.money -= cost
+	g.energy -= cost
 	t^ = Tower{kind = k, vert = t.vert, level = 1, spent = cost}
 	burst(vertex_pos(t.vert), tower_color(k), 14, 200)
 	return true
@@ -121,7 +121,7 @@ sell_tower :: proc(i: int) -> bool {
 	if i < 0 || i >= len(g.towers) || g.wave_active {return false}
 	t := &g.towers[i]
 	if t.kind == .Node {return false}
-	g.money += sell_value(t^)
+	g.energy += sell_value(t^)
 	burst(vertex_pos(t.vert), tower_color(t.kind), 12, 180)
 	t^ = Tower{kind = .Node, vert = t.vert, level = 1}
 	return true

@@ -44,8 +44,8 @@ upgrade_selected :: proc() {
 	if g.selected < 0 {return}
 	t := &g.towers[g.selected]
 	cost := upgrade_cost(t^)
-	if t.kind == .Node || t.level >= 3 || g.money < cost {return}
-	g.money -= cost
+	if t.kind == .Node || t.level >= 3 || g.energy < cost {return}
+	g.energy -= cost
 	t.spent += cost
 	t.level += 1
 	burst(vertex_pos(t.vert), tower_color(t.kind), 16, 220)
@@ -57,8 +57,13 @@ build_selected :: proc(k: Tower_Kind) {
 }
 
 // Sells the selected tower, leaving its node, removes the selected node, or
-// sells the selected wall's gate, or takes the wall down if it has none.
+// sells the selected wall's gate, or takes the wall down if it has none, or
+// sells the selected sector's panel.
 sell_selected :: proc() {
+	if g.sector_sel != nil {
+		panel_selected(buy = false)
+		return
+	}
 	if g.wall_sel >= 0 {
 		if g.walls[g.wall_sel].gate {
 			sell_gate(g.wall_sel)
@@ -93,12 +98,21 @@ wall_selected_gap :: proc() {
 	}
 }
 
+// Buys a panel for the selected sector, or sells the one it has.
+panel_selected :: proc(buy: bool) {
+	c, ok := g.sector_sel.?
+	if !ok {return}
+	if buy {buy_panel(c)} else {sell_panel(c)}
+}
+
 // Selects one thing on the board, dropping whatever was selected before:
-// a node or tower (i into g.towers), a wall (w into g.walls), or a gap.
-select :: proc(i := -1, w := -1, gap: Maybe([2][2]int) = nil) {
+// a node or tower (i into g.towers), a wall (w into g.walls), a gap, or a
+// sector.
+select :: proc(i := -1, w := -1, gap: Maybe([2][2]int) = nil, sector: Maybe(Cell) = nil) {
 	g.selected = i
 	g.wall_sel = w
 	g.gap_sel = gap
+	g.sector_sel = sector
 }
 
 // Opening a menu drops whatever was in progress on the board.
@@ -148,6 +162,7 @@ handle_input :: proc() {
 			if rl.IsKeyPressed(.THREE) {build_selected(.Cannon)}
 			if rl.IsKeyPressed(.G) {buy_gate_selected()}
 			if rl.IsKeyPressed(.W) {wall_selected_gap()}
+			if rl.IsKeyPressed(.P) {panel_selected(buy = true)}
 			if rl.IsKeyPressed(.U) {upgrade_selected()}
 			if rl.IsKeyPressed(.S) {sell_selected()}
 		}
@@ -228,14 +243,24 @@ pointer_pressed :: proc(p: Vec2) {
 		g.press_gap = gap
 		return
 	}
+	if c, ok := sector_under(b); ok {
+		g.press = .Sector
+		g.press_sector = c
+		return
+	}
 	// Empty board: deselect, and drag to move the board.
 	select()
 	g.press = .Pan
 	g.pan_from = p
 }
 
-// The buttons in the popup beside the selected node, tower, wall or gap.
+// The buttons in the popup beside the selected node, tower, wall, gap or
+// sector.
 press_popup :: proc(p: Vec2) {
+	if c, ok := g.sector_sel.?; ok {
+		if rl.CheckCollisionPointRec(p, panel_rect()) {panel_selected(buy = !has_panel(c))}
+		return
+	}
 	if g.gap_sel != nil {
 		if rl.CheckCollisionPointRec(p, gap_wall_rect()) {wall_selected_gap()}
 		return
@@ -294,6 +319,13 @@ pointer_released :: proc(p: Vec2, keep_placing := false) {
 		if !on_board(p) || g.wave_active {return}
 		if gap, ok := gap_under(game_to_board(p)); ok && gap == g.press_gap {
 			select(gap = gap)
+		}
+		return
+	}
+	if press == .Sector {
+		if !on_board(p) {return}
+		if c, ok := sector_under(game_to_board(p)); ok && c == g.press_sector {
+			select(sector = c)
 		}
 		return
 	}

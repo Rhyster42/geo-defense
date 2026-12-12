@@ -40,6 +40,10 @@ GATE_COST :: 40
 // Walling the gap between two neighbouring nodes, beyond the wall each node
 // comes with (walls.odin). A triangle walled in all round is a sector.
 WALL_COST :: 30
+// A solar panel in a sector (sectors.odin): what it costs, and the energy it
+// makes at the end of each wave survived.
+PANEL_COST :: 50
+PANEL_ENERGY :: 10
 // Share of what was spent that selling anything gives back.
 SELL_REFUND :: 0.7
 
@@ -61,7 +65,7 @@ COL_SECTOR :: rl.Color{90, 230, 200, 255}
 COL_SPAWN :: rl.Color{255, 90, 200, 255}
 COL_TEXT :: rl.Color{225, 230, 255, 255}
 COL_DIM :: rl.Color{130, 135, 175, 255}
-COL_GOLD :: rl.Color{255, 220, 70, 255}
+COL_ENERGY :: rl.Color{255, 220, 70, 255}
 COL_RED :: rl.Color{255, 70, 90, 255}
 
 // Which build this is, shown in the corner so feedback can say which version

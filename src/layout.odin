@@ -6,7 +6,7 @@ import rl "vendor:raylib"
 // buttons sit in the four corners its hexagon leaves free:
 //
 //	top left      NODE (picks up a node to place)
-//	top right     money, lives, wave, settings
+//	top right     energy, lives, wave, settings
 //	bottom left   help
 //	bottom right  speed, START WAVE
 //
@@ -14,7 +14,8 @@ import rl "vendor:raylib"
 // tapped node gets a popup beside it with the towers it can become and
 // REMOVE; a tapped tower gets one with UPGRADE and SELL; a tapped wall gets
 // one with GATE (or SELL GATE) and REMOVE; a tapped gap between two nodes
-// gets one with WALL.
+// gets one with WALL; a tapped sector gets one with SOLAR PANEL, or SELL
+// PANEL.
 
 Menu :: enum {
 	None,
@@ -62,7 +63,7 @@ close_rect :: proc(m: Menu) -> rl.Rectangle {
 }
 
 popup_open :: proc() -> bool {
-	return g.selected >= 0 || g.wall_sel >= 0 || g.gap_sel != nil
+	return g.selected >= 0 || g.wall_sel >= 0 || g.gap_sel != nil || g.sector_sel != nil
 }
 
 // The popup beside the selected node, tower or wall, on whichever side has
@@ -72,27 +73,39 @@ popup_rect :: proc() -> rl.Rectangle {
 	if !popup_open() {return {}}
 	w, h := f32(fs(230, 270)), f32(fs(184, 214))
 	pos: Vec2 // of the node
-	edge: [2][2]int
-	is_edge := true
-	if gap, ok := g.gap_sel.?; ok {
+	// The corners of the wall, gap or sector selected.
+	corners: [3][2]int
+	n := 0
+	if c, ok := g.sector_sel.?; ok {
+		// The title, then SOLAR PANEL or SELL PANEL.
+		h = popup_title_h() + popup_button_h() + 12
+		corners = cell_verts(c)
+		n = 3
+	} else if gap, has_gap := g.gap_sel.?; has_gap {
 		// The title, then WALL.
 		h = popup_title_h() + popup_button_h() + 12
-		edge = gap
+		corners = {gap[0], gap[1], {}}
+		n = 2
 	} else if g.wall_sel >= 0 {
 		// The title, then GATE or SELL GATE, and REMOVE.
 		h = popup_title_h() + 2 * popup_button_h() + POPUP_GAP + 12
-		edge = {g.walls[g.wall_sel].a, g.walls[g.wall_sel].b}
-	} else {
-		is_edge = false
+		corners = {g.walls[g.wall_sel].a, g.walls[g.wall_sel].b, {}}
+		n = 2
 	}
-	if is_edge {
-		a, b := board_to_game(vertex_pos(edge[0])), board_to_game(vertex_pos(edge[1]))
-		// Above the wall, clear of the nodes standing at its ends, or below
-		// it near the top: beside it would cover the node at one end.
+	if n > 0 {
+		// Above it, clear of the nodes standing at its corners, or below it
+		// near the top: beside it would cover a node.
+		top, bottom, mid_x := f32(1e9), f32(-1e9), f32(0)
+		for v in corners[:n] {
+			p := board_to_game(vertex_pos(v))
+			top = min(top, p.y)
+			bottom = max(bottom, p.y)
+			mid_x += p.x / f32(n)
+		}
 		clear := 28 * board_view.zoom
-		y := min(a.y, b.y) - clear - h
-		if y < 8 {y = max(a.y, b.y) + clear}
-		x := clamp((a.x + b.x) / 2 - w / 2, 8, SCREEN_W - 8 - w)
+		y := top - clear - h
+		if y < 8 {y = bottom + clear}
+		x := clamp(mid_x - w / 2, 8, SCREEN_W - 8 - w)
 		return {x, clamp(y, 8, SCREEN_H - 8 - h), w, h}
 	} else {
 		if g.towers[g.selected].kind == .Node {
@@ -145,6 +158,11 @@ remove_wall_rect :: proc() -> rl.Rectangle {
 	return node_popup_button(1)
 }
 
+// A sector's popup has the one button: SOLAR PANEL, or SELL PANEL.
+panel_rect :: proc() -> rl.Rectangle {
+	return node_popup_button(0)
+}
+
 // A gap's popup has the one button: WALL.
 gap_wall_rect :: proc() -> rl.Rectangle {
 	return node_popup_button(0)
@@ -167,9 +185,9 @@ corner_rects :: proc() -> [5]rl.Rectangle {
 	return {node_button_rect(), settings_button_rect(), help_button_rect(), start_rect(), speed_rect()}
 }
 
-// The readouts, top right: money left of the settings button, then lives and
+// The readouts, top right: energy left of the settings button, then lives and
 // the wave under it. The corner narrows going down, so each row is narrower.
-money_rect :: proc() -> rl.Rectangle {
+energy_rect :: proc() -> rl.Rectangle {
 	return {SCREEN_W - 240, 12, 166, 52}
 }
 

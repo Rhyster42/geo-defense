@@ -10,7 +10,7 @@ import rl "vendor:raylib"
 // neighbouring node the pointer is closest to. So the walls grow out from the
 // base like branches.
 //
-// The gap between two neighbouring nodes can be walled too, for money. That
+// The gap between two neighbouring nodes can be walled too, for energy. That
 // can close a triangle, making it a sector (sectors.odin).
 //
 // Every node stays joined back to the base by walls: a node or wall only
@@ -164,24 +164,32 @@ wall_refund :: proc(w: Wall) -> int {
 	return refund
 }
 
-// What removing node i gives back: what its walls give back.
+// What removing node i gives back: what its walls give back, and the panels
+// in the sectors they wall in.
 node_refund :: proc(i: int) -> int {
 	v := g.towers[i].vert
-	refund := 0
+	refund := panels_lost(v) * panel_refund()
 	for w in g.walls {
 		if w.a == v || w.b == v {refund += wall_refund(w)}
 	}
 	return refund
 }
 
-// Takes node i off, and its walls with them, selling their gates.
+// What taking wall i down gives back, panels it walls in included.
+wall_remove_refund :: proc(i: int) -> int {
+	return wall_refund(g.walls[i]) + panels_lost(nil, i) * panel_refund()
+}
+
+// Takes node i off, and its walls with them, selling their gates (and any
+// panels in sectors they wall in: see find_sectors).
 remove_node :: proc(i: int) -> bool {
 	if !can_remove_node(i) {return false}
-	g.money += node_refund(i)
 	v := g.towers[i].vert
 	for j := len(g.walls) - 1; j >= 0; j -= 1 {
 		w := g.walls[j]
 		if w.a != v && w.b != v {continue}
+		// Panels are sold by find_sectors, once the walls are gone.
+		g.energy += wall_refund(w)
 		burst_wall(w, w.gate ? COL_GATE : COL_WALL)
 		ordered_remove(&g.walls, j)
 	}
@@ -190,20 +198,20 @@ remove_node :: proc(i: int) -> bool {
 	return true
 }
 
-// Could the gap between neighbouring nodes a and b be walled? Ignores money,
+// Could the gap between neighbouring nodes a and b be walled? Ignores energy,
 // so the gap can still be shown when it can't be afforded.
 is_gap :: proc(a, b: [2]int) -> bool {
 	return is_post(a) && is_post(b) && can_make_wall(a, b)
 }
 
 can_buy_wall :: proc(a, b: [2]int) -> bool {
-	return !g.wave_active && g.money >= WALL_COST && is_gap(a, b)
+	return !g.wave_active && g.energy >= WALL_COST && is_gap(a, b)
 }
 
 // Walls the gap between a and b. Returns the new wall's index, or -1.
 buy_wall :: proc(a, b: [2]int) -> int {
 	if !can_buy_wall(a, b) {return -1}
-	g.money -= WALL_COST
+	g.energy -= WALL_COST
 	lo, hi := wall_ends(a, b)
 	append(&g.walls, Wall{a = lo, b = hi, bought = true})
 	recompute_flow()
@@ -217,11 +225,12 @@ can_remove_wall :: proc(i: int) -> bool {
 	return still_joined(nil, i)
 }
 
-// Takes wall i down, selling its gate, and leaves a gap.
+// Takes wall i down, selling its gate and any panel it walls in, and leaves
+// a gap.
 remove_wall :: proc(i: int) -> bool {
 	if !can_remove_wall(i) {return false}
 	w := g.walls[i]
-	g.money += wall_refund(w)
+	g.energy += wall_refund(w)
 	burst_wall(w, w.gate ? COL_GATE : COL_WALL)
 	ordered_remove(&g.walls, i)
 	recompute_flow()
@@ -249,12 +258,12 @@ gate_refund :: proc() -> int {
 // Gates go on walls between waves, since they change the route.
 can_buy_gate :: proc(i: int) -> bool {
 	if i < 0 || i >= len(g.walls) || g.wave_active {return false}
-	return !g.walls[i].gate && g.money >= GATE_COST
+	return !g.walls[i].gate && g.energy >= GATE_COST
 }
 
 buy_gate :: proc(i: int) -> bool {
 	if !can_buy_gate(i) {return false}
-	g.money -= GATE_COST
+	g.energy -= GATE_COST
 	g.walls[i].gate = true
 	recompute_flow()
 	burst_wall(g.walls[i], COL_GATE)
@@ -268,7 +277,7 @@ can_sell_gate :: proc(i: int) -> bool {
 // Selling a gate leaves a plain wall.
 sell_gate :: proc(i: int) -> bool {
 	if !can_sell_gate(i) {return false}
-	g.money += gate_refund()
+	g.energy += gate_refund()
 	g.walls[i].gate = false
 	recompute_flow()
 	burst_wall(g.walls[i], COL_WALL)
