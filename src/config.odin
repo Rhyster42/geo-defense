@@ -62,6 +62,11 @@ COL_PATH_EDGE :: rl.Color{120, 70, 200, 255}
 COL_WALL :: rl.Color{200, 160, 255, 255}
 COL_GATE :: rl.Color{255, 175, 80, 255}
 COL_SECTOR :: rl.Color{90, 230, 200, 255}
+// Landmarks (landmarks.odin).
+COL_MOUNTAIN :: rl.Color{175, 185, 225, 255}
+COL_SNOW :: rl.Color{235, 240, 255, 255}
+COL_LAKE :: rl.Color{60, 160, 255, 255}
+COL_FOREST :: rl.Color{110, 215, 90, 255}
 COL_SPAWN :: rl.Color{255, 90, 200, 255}
 COL_TEXT :: rl.Color{225, 230, 255, 255}
 COL_DIM :: rl.Color{130, 135, 175, 255}

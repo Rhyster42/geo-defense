@@ -2,8 +2,9 @@ package main
 
 import rl "vendor:raylib"
 
-// A sector is a triangle walled in on all three sides, by solid walls or the
-// base's own walled sides. Gates leave it open, and so does the base's door.
+// A sector is a triangle walled in on all three sides, by solid walls, the
+// base's own walled sides or landmarks' outlines. Gates leave it open, and so
+// does the base's door.
 // Enemies can't get into one.
 //
 // A sector can take a solar panel, which makes energy at the end of each
@@ -17,14 +18,14 @@ is_sector :: proc(c: Cell) -> bool {
 }
 
 // Works out the sectors from the blocked edges, which recompute_flow has just
-// filled in: those are exactly the solid walls and the base's walled sides.
+// filled in: those are exactly the solid walls and the map's own walled sides.
 // New ones light up, and panels in ones that are gone are sold.
 find_sectors :: proc() {
 	old := make([dynamic]Cell, context.temp_allocator)
 	append(&old, ..g.sectors[:])
 	clear(&g.sectors)
 	for c in all_cells {
-		if is_base_cell(c) {continue}
+		if is_base_cell(c) || is_landmark_cell(c) {continue}
 		closed := true
 		for s in cell_sides(c) {
 			if !edge_blocked(s.a, s.b) {
@@ -104,15 +105,11 @@ pay_panels :: proc() {
 // Pass nil or -1 to leave either out.
 panels_lost :: proc(gone: Maybe([2]int), open := -1) -> int {
 	v, has_gone := gone.?
-	da, db := base_side(g.base_door)
 	lost := 0
 	for p in g.panels {
 		for s in cell_sides(p) {
-			solid := false
-			if is_base_side(s.a, s.b) {
-				door := (s.a == da && s.b == db) || (s.a == db && s.b == da)
-				solid = !door
-			} else if i := wall_index(s.a, s.b); i >= 0 {
+			solid := is_fixed_side(s.a, s.b)
+			if i := wall_index(s.a, s.b); !solid && i >= 0 {
 				w := g.walls[i]
 				solid = !w.gate && i != open && !(has_gone && (w.a == v || w.b == v))
 			}

@@ -226,8 +226,8 @@ pointer_pressed :: proc(p: Vec2) {
 
 	b := game_to_board(p)
 	v, vd := vertex_near(b)
-	// A node the player placed: letting go on it selects it.
-	if tower_at(v) >= 0 && vd <= tower_hit() {
+	// A node, placed or built in: letting go on it selects it.
+	if is_post(v) && vd <= tower_hit() {
 		g.press = .Node
 		g.press_vert = v
 		return
@@ -305,7 +305,7 @@ pointer_released :: proc(p: Vec2, keep_placing := false) {
 	if press == .Node {
 		if !on_board(p) {return}
 		if v, _ := vertex_near(game_to_board(p)); v == g.press_vert {
-			select(i = tower_at(v))
+			select(i = node_at(v))
 		}
 		return
 	}

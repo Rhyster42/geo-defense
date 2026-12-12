@@ -3,9 +3,10 @@ package main
 import rl "vendor:raylib"
 
 // Walls run between power nodes. The base's six corners are nodes it comes
-// with; the player places the rest, up to g.node_cap of them.
+// with, and so is every corner round a landmark (landmarks.odin): built-in
+// nodes. The player places the rest, up to g.node_cap of them.
 //
-// A node can only go next to an existing one (a base corner, to begin with),
+// A node can only go next to an existing one (a built-in one, to begin with),
 // and placing it builds one wall: a single triangle edge back to whichever
 // neighbouring node the pointer is closest to. So the walls grow out from the
 // base like branches.
@@ -13,10 +14,12 @@ import rl "vendor:raylib"
 // The gap between two neighbouring nodes can be walled too, for energy. That
 // can close a triangle, making it a sector (sectors.odin).
 //
-// Every node stays joined back to the base by walls: a node or wall only
-// comes off if that leaves the rest joined.
+// Every node stays joined back to a built-in one by walls: a node or wall
+// only comes off if that leaves the rest joined. Built-in nodes never come
+// off.
 //
-// A node can be built into a tower (towers.odin), and sold back into one.
+// Any node can be built into a tower (towers.odin), and sold back into one,
+// built-in ones included.
 //
 // A wall can be bought into a gate, which enemies walk straight through. It
 // still joins its two nodes, so the branch beyond it carries on as before.
@@ -44,13 +47,58 @@ wall_ends :: proc(a, b: [2]int) -> (lo, hi: [2]int) {
 	return a, b
 }
 
-// Is there a node at v: one the player placed, or a corner of the base?
+// Is there a node at v: one the player placed, or a built-in one?
 is_post :: proc(v: [2]int) -> bool {
-	return tower_at(v) >= 0 || is_base_corner(v)
+	return tower_at(v) >= 0 || is_fixed_post(v)
+}
+
+// A node the map comes with: a corner of the base or round a landmark.
+is_fixed_post :: proc(v: [2]int) -> bool {
+	return is_base_corner(v) || is_landmark_corner(v)
+}
+
+// Every built-in node.
+fixed_posts :: proc(allocator := context.temp_allocator) -> [dynamic][2]int {
+	out := make([dynamic][2]int, allocator)
+	corners := base_corners()
+	append(&out, ..corners[:])
+	for v in all_verts {
+		if is_landmark_corner(v) {append(&out, v)}
+	}
+	return out
+}
+
+// Is the edge from a to b walled by the map itself: one of the base's walled
+// sides, or a landmark's outline?
+is_fixed_side :: proc(a, b: [2]int) -> bool {
+	if is_base_side(a, b) {
+		da, db := base_side(g.base_door)
+		return !((a == da && b == db) || (a == db && b == da))
+	}
+	return is_landmark_side(a, b)
+}
+
+// A built-in node only gets an entry in g.towers once it's tapped, so there's
+// a tower to build on it. A bare .Node entry there is the same as none.
+// Returns the node's index, or -1 when there's no node at v.
+node_at :: proc(v: [2]int) -> int {
+	if i := tower_at(v); i >= 0 {return i}
+	if !is_fixed_post(v) {return -1}
+	append(&g.towers, Tower{kind = .Node, vert = v, level = 1})
+	return len(g.towers) - 1
+}
+
+// The nodes the player has placed: what counts against g.node_cap.
+placed_nodes :: proc() -> int {
+	n := 0
+	for t in g.towers {
+		if !is_fixed_post(t.vert) {n += 1}
+	}
+	return n
 }
 
 nodes_left :: proc() -> int {
-	return max(0, g.node_cap - len(g.towers))
+	return max(0, g.node_cap - placed_nodes())
 }
 
 // Could a wall go on the edge between neighbouring vertices a and b?
@@ -60,13 +108,15 @@ can_make_wall :: proc(a, b: [2]int) -> bool {
 	if is_border_edge(a, b) {return false}
 	// The base's sides are walled already, all but its door, which stays open.
 	if is_base_side(a, b) {return false}
+	// So are landmarks' outlines, and inside them there's nothing to wall.
+	if in_landmark_edge(a, b) {return false}
 	return wall_index(a, b) < 0
 }
 
 // Is v free for a new node, before thinking about what it would join to?
 can_place_node :: proc(v: [2]int) -> bool {
 	if g.wave_active || nodes_left() <= 0 {return false}
-	return in_verts(v) && v != g.base && !is_post(v)
+	return in_verts(v) && v != g.base && !is_post(v) && !touches_landmark(v)
 }
 
 // The node a new one at v would join to: the neighbour of v that's closest to
@@ -123,13 +173,13 @@ wall_count_at :: proc(v: [2]int) -> int {
 	return n
 }
 
-// Would every node still be joined to the base by walls with the node at
-// `without` taken off, along with its walls, and wall `skip` too? Pass nil
+// Would every node still be joined to a built-in node by walls with the node
+// at `without` taken off, along with its walls, and wall `skip` too? Pass nil
 // and -1 to leave either out. Gates join nodes like any wall.
 still_joined :: proc(without: Maybe([2]int), skip := -1) -> bool {
 	gone, has_gone := without.?
 	joined := make(map[[2]int]bool, context.temp_allocator)
-	for v in base_corners() {joined[v] = true}
+	for v in fixed_posts() {joined[v] = true}
 	for grew := true; grew; {
 		grew = false
 		for w, i in g.walls {
@@ -148,11 +198,12 @@ still_joined :: proc(without: Maybe([2]int), skip := -1) -> bool {
 }
 
 // A node can come off between waves, once it's no longer a tower, as long as
-// no other node is joined to the base only through it.
+// no other node is joined to a built-in one only through it. Built-in nodes
+// stay.
 can_remove_node :: proc(i: int) -> bool {
 	if i < 0 || i >= len(g.towers) || g.wave_active {return false}
 	t := g.towers[i]
-	return t.kind == .Node && still_joined(t.vert)
+	return t.kind == .Node && !is_fixed_post(t.vert) && still_joined(t.vert)
 }
 
 // What taking wall w down gives back: for its gate, and for the wall if it
@@ -246,8 +297,9 @@ gaps :: proc(allocator := context.temp_allocator) -> [dynamic][2][2]int {
 			if is_gap(v, v + d) {append(out, [2][2]int{v, v + d})}
 		}
 	}
-	for t in g.towers {add(&out, t.vert)}
-	for v in base_corners() {add(&out, v)}
+	for v in all_verts {
+		if is_post(v) {add(&out, v)}
+	}
 	return out
 }
 

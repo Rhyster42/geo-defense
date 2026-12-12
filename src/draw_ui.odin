@@ -213,7 +213,7 @@ draw_popup_box :: proc(r: rl.Rectangle, col: rl.Color, title, desc: cstring) {
 
 // A node's popup: the towers it can be built into, and REMOVE.
 draw_node_popup :: proc(r: rl.Rectangle) {
-	text("NODE", i32(r.x) + 14, i32(r.y) + 12, fs(22, 26), COL_WALL)
+	text(node_title(g.towers[g.selected].vert), i32(r.x) + 14, i32(r.y) + 12, fs(22, 26), COL_WALL)
 	label_size := fs(18, 22)
 	for k in TOWER_KINDS {
 		br := build_rect(k)
@@ -245,7 +245,22 @@ draw_node_popup :: proc(r: rl.Rectangle) {
 	amount := refund_text(node_refund(g.selected))
 	// Other nodes are joined to the base only through this one.
 	if !g.wave_active && !can_remove {label, amount = "HOLDS UP NODES", ""}
+	if is_fixed_post(g.towers[g.selected].vert) {label, amount = "BUILT IN", ""}
 	price_label(rr, label, amount, label_size, can_remove)
+}
+
+// What a node's popup calls it: what it's built into the corner of, if
+// anything.
+node_title :: proc(v: [2]int) -> cstring {
+	if is_base_corner(v) {return "BASE NODE"}
+	if i := landmark_corner_of(v); i >= 0 {
+		switch g.landmarks[i].kind {
+		case .Mountain: return "MOUNTAIN NODE"
+		case .Lake:     return "LAKE NODE"
+		case .Forest:   return "FOREST NODE"
+		}
+	}
+	return "NODE"
 }
 
 // A gap's popup: wall it.
@@ -374,9 +389,9 @@ draw_help :: proc() {
 		"one that gets in costs a life (hexagons cost 2).",
 		"Lose all 20 and it's game over.",
 		"",
-		"NODES: place one next to your base or a node,",
-		fmt.ctprintf("and a wall joins it to the nearest. Get %d to", NODES_START),
-		fmt.ctprintf("start and %d more each wave. %s a node to build", NODES_PER_WAVE, tap),
+		"NODES: place one next to your base, a landmark",
+		fmt.ctprintf("or a node, and a wall joins it. Get %d to start", NODES_START),
+		fmt.ctprintf("and %d more each wave. %s a node to build", NODES_PER_WAVE, tap),
 		"a tower or remove it, a tower to upgrade or sell.",
 		fmt.ctprintf("%s a wall for a gate (%d) enemies walk through,", tap, GATE_COST),
 		fmt.ctprintf("or a gap between nodes to wall it (%d).", WALL_COST),

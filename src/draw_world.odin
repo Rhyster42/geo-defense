@@ -119,9 +119,16 @@ draw_gate :: proc(a, b: Vec2, col: rl.Color) {
 // How far short of a node a wall stops, so it meets the side of whatever is
 // standing there instead of cutting through it.
 post_inset :: proc(v: [2]int) -> f32 {
-	if i := tower_at(v); i >= 0 {return g.towers[i].kind == .Node ? 6 : 16}
-	if is_base_corner(v) {return 5}
+	if built_tower_at(v) {return 16}
+	if is_fixed_post(v) {return 5}
+	if tower_at(v) >= 0 {return 6}
 	return 0
+}
+
+// Is there a tower at v, not just a node?
+built_tower_at :: proc(v: [2]int) -> bool {
+	i := tower_at(v)
+	return i >= 0 && g.towers[i].kind != .Node
 }
 
 // a and b moved towards each other by da and db.
@@ -405,7 +412,7 @@ base_rect :: proc(base: [2]int) -> rl.Rectangle {
 	return {c.x - r, top, 2 * r, bottom - top}
 }
 
-// A corner of the base: a node the base comes with.
+// A built-in node: a corner of the base or round a landmark.
 draw_post :: proc(pos: Vec2, col: rl.Color) {
 	fill_floor_circle(pos, 10, rl.Fade(col, 0.15))
 	draw_prism(pos, 4, 6, 45, 0, POST_H, col, 1, 2)
@@ -456,8 +463,10 @@ draw_floor :: proc(beat: f32, base_col: rl.Color, entrance_col: rl.Color) {
 			rl.DrawTriangleLines(a, b, d, COL_GRID)
 		}
 	}
-	// Corners towers can go on.
+	for &l in g.landmarks {draw_landmark_floor(&l)}
+	// Corners towers can go on: not inside a landmark.
 	for v in all_verts {
+		if touches_landmark(v) && !is_landmark_corner(v) {continue}
 		rl.DrawCircleV(tilt(vertex_pos(v)), 2.5, COL_SOCKET)
 	}
 	for c in g.sectors {draw_sector_floor(c)}
@@ -516,15 +525,18 @@ Thing_Kind :: enum {
 	Building,
 	Sector_Building,
 	Panel,
+	Landmark_Side,
+	Peak,
+	Tree,
 }
 
 Thing :: struct {
 	depth: f32, // how far down the board it stands; bigger is nearer
 	kind:  Thing_Kind,
-	i:     int, // into g.towers, g.enemies or g.projectiles, or a building's triangle
-	a, b:  Vec2, // a piece of wall's ends, or a post's position
+	i:     int, // into g.towers, g.enemies or g.projectiles, a building's triangle, or a peak's cell's z
+	a, b:  Vec2, // a piece of wall's ends, or a post's, peak's or tree's position
 	col:   rl.Color,
-	h:     f32, // a sector building's height
+	h:     f32, // a sector building's, peak's, tree's or landmark rim's height
 }
 
 draw_world :: proc() {
@@ -603,6 +615,8 @@ draw_world :: proc() {
 		append(&things, Thing{depth = (a.y + b.y) / 2, kind = .Wall, i = i, a = a, b = b, col = col})
 	}
 	for t, i in g.towers {
+		// A built-in node shows as its post (below) until there's a tower on it.
+		if t.kind == .Node && is_fixed_post(t.vert) {continue}
 		append(&things, Thing{depth = vertex_pos(t.vert).y, kind = .Tower, i = i})
 	}
 	for e, i in g.enemies {
@@ -632,10 +646,11 @@ draw_world :: proc() {
 		append(&things, Thing{depth = (a.y + b.y) / 2, kind = .Base_Wall, a = a, b = b})
 	}
 	for v in base_corners() {
-		if tower_at(v) >= 0 {continue}
+		if built_tower_at(v) {continue}
 		pos := vertex_pos(v)
-		append(&things, Thing{depth = pos.y, kind = .Post, a = pos})
+		append(&things, Thing{depth = pos.y, kind = .Post, a = pos, col = base_col})
 	}
+	for _, i in g.landmarks {add_landmark_things(&things, i)}
 
 	slice.stable_sort_by(things[:], proc(a, b: Thing) -> bool {return a.depth < b.depth})
 	for th in things {
@@ -666,7 +681,7 @@ draw_world :: proc() {
 		case .Base_Wall:
 			draw_base_wall(th.a, th.b, base_col)
 		case .Post:
-			draw_post(th.a, base_col)
+			draw_post(th.a, th.col)
 		case .Spire:
 			draw_spire(base_col, beat)
 		case .Building:
@@ -675,6 +690,12 @@ draw_world :: proc() {
 			draw_sector_building({th.a, th.h}, f32(th.i) * 0.37)
 		case .Panel:
 			draw_panel(th.a, f32(th.i) * 0.61)
+		case .Landmark_Side:
+			draw_sheet(th.a, th.b, 0, th.h, th.col, 1, 2)
+		case .Peak:
+			draw_peak(th.a, th.i, th.h)
+		case .Tree:
+			draw_tree(th.a, th.h)
 		}
 	}
 

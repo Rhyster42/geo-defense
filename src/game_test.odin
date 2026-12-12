@@ -28,11 +28,13 @@ TEST_BASE :: [2]int{-1, 3}
 // Its bottom side, from (-1,4) to (-2,4), is the door.
 TEST_DOOR :: 1
 
-// Fresh game with a fixed entrance and base, a fixed seed, plenty of energy
-// and plenty of nodes, so results don't depend on random rolls.
+// Fresh game with a fixed entrance and base, no landmarks, a fixed seed,
+// plenty of energy and plenty of nodes, so results don't depend on random
+// rolls.
 setup :: proc(entrance := TOP_ENTRANCE, base := TEST_BASE, door := TEST_DOOR, energy := 100_000, nodes := 1000) {
 	rand.reset(u64(1))
 	reset_game()
+	clear(&g.landmarks)
 	g.entrance = entrance
 	g.base = base
 	g.base_door = door
@@ -50,6 +52,7 @@ teardown :: proc() {
 	delete(g.walls)
 	delete(g.sectors)
 	delete(g.panels)
+	delete(g.landmarks)
 	delete(g.queue)
 	delete(route)
 	g = {}
@@ -59,6 +62,14 @@ teardown :: proc() {
 		dpr   = 1,
 	}
 	reset_board_view()
+}
+
+// Puts a landmark on the given cells, skipping the rules for rolling them.
+add_landmark :: proc(kind: Landmark_Kind, cells: []Cell) {
+	l := Landmark{kind = kind, size = len(cells)}
+	copy(l.cells[:], cells)
+	append(&g.landmarks, l)
+	recompute_flow()
 }
 
 // Places nodes in a straight line from the node `from`, each walled to the one
@@ -193,22 +204,32 @@ expect_layout_consistent :: proc(t: ^testing.T, loc := #caller_location) {
 		testing.expectf(t, hex_dist(w.b - w.a) == 1, "wall %v is longer than one edge", w, loc = loc)
 		testing.expectf(t, !is_border_edge(w.a, w.b), "wall %v is on the border", w, loc = loc)
 		testing.expectf(t, !is_base_side(w.a, w.b), "wall %v is on a side of the base", w, loc = loc)
+		testing.expectf(t, !in_landmark_edge(w.a, w.b), "wall %v is on a landmark", w, loc = loc)
 		testing.expect_value(t, wall_index(w.a, w.b), wall_index(w.b, w.a), loc = loc)
 	}
-	for tw in g.towers {
-		testing.expectf(t, tw.vert != g.base && !is_base_corner(tw.vert), "node on the base at %v", tw.vert, loc = loc)
+	// Nodes stand on any corner but the middle of the base or of a landmark,
+	// and a built-in corner has one entry at most.
+	for tw, i in g.towers {
+		testing.expectf(t, tw.vert != g.base, "node in the middle of the base", loc = loc)
+		testing.expectf(t, !touches_landmark(tw.vert) || is_landmark_corner(tw.vert), "node inside a landmark at %v", tw.vert, loc = loc)
+		for o in g.towers[i + 1:] {testing.expectf(t, o.vert != tw.vert, "two nodes at %v", tw.vert, loc = loc)}
 	}
 
-	// Sectors are the triangles with a solid wall or a walled side of the
-	// base all round, and enemies can't get into them.
+	// Sectors are the triangles with a solid wall, a walled side of the base
+	// or a landmark's outline all round, and enemies can't get into them.
 	da, db := base_side(g.base_door)
 	for c in all_cells {
-		if is_base_cell(c) {continue}
+		if is_base_cell(c) || is_landmark_cell(c) {
+			testing.expectf(t, !is_sector(c), "sector on the base or a landmark at %v", c, loc = loc)
+			if is_landmark_cell(c) {testing.expectf(t, dist_at(c) == -1, "enemies can reach landmark cell %v", c, loc = loc)}
+			continue
+		}
 		closed := true
 		for s in cell_sides(c) {
 			i := wall_index(s.a, s.b)
 			door := (s.a == da && s.b == db) || (s.a == db && s.b == da)
-			if !((i >= 0 && !g.walls[i].gate) || (is_base_side(s.a, s.b) && !door)) {closed = false}
+			fixed := (is_base_side(s.a, s.b) && !door) || is_landmark_side(s.a, s.b)
+			if !((i >= 0 && !g.walls[i].gate) || fixed) {closed = false}
 		}
 		testing.expectf(t, is_sector(c) == closed, "cell %v: sector %v, walled in %v", c, is_sector(c), closed, loc = loc)
 		if closed {testing.expectf(t, dist_at(c) == -1, "enemies can reach sector %v", c, loc = loc)}
@@ -237,12 +258,13 @@ expect_layout_consistent :: proc(t: ^testing.T, loc := #caller_location) {
 	}
 }
 
-// Built by the rules, nodes and walls branch out from the base: every node
-// joined back to the base, and no more nodes than allowed.
+// Built by the rules, nodes and walls branch out from the base and the
+// landmarks: every node joined back to a built-in one, and no more placed
+// nodes than allowed.
 expect_nodes_branch_from_base :: proc(t: ^testing.T, loc := #caller_location) {
-	testing.expectf(t, len(g.towers) <= g.node_cap, "%d nodes but only %d allowed", len(g.towers), g.node_cap, loc = loc)
+	testing.expectf(t, placed_nodes() <= g.node_cap, "%d nodes but only %d allowed", placed_nodes(), g.node_cap, loc = loc)
 	joined := make(map[[2]int]bool, context.temp_allocator)
-	for v in base_corners() {joined[v] = true}
+	for v in fixed_posts() {joined[v] = true}
 	for grew := true; grew; {
 		grew = false
 		for w in g.walls {
@@ -474,10 +496,10 @@ random_layouts_stay_consistent :: proc(t: ^testing.T) {
 
 		// Nodes put down next to a random node, with the pointer a little
 		// off the spot. Many land where they can't go.
-		corners := base_corners()
+		posts := fixed_posts()
 		dirs := HEX_DIRS
 		for _ in 0 ..< 150 {
-			from := corners[rand.int_max(6)]
+			from := posts[rand.int_max(len(posts))]
 			if len(g.towers) > 0 && rand.int_max(5) > 0 {from = g.towers[rand.int_max(len(g.towers))].vert}
 			v := from + dirs[rand.int_max(6)]
 			off := rl.Vector2Rotate({TRI * 0.4 * rand.float32(), 0}, rand.float32() * 6.3)
@@ -519,8 +541,11 @@ random_layouts_stay_consistent :: proc(t: ^testing.T) {
 		expect_layout_consistent(t)
 		expect_nodes_branch_from_base(t)
 
-		// Towers on some, then take some away again.
+		// Towers on some, built-in nodes included, then take some away again.
 		kinds := TOWER_KINDS
+		for _ in 0 ..< 3 {
+			build_tower(node_at(posts[rand.int_max(len(posts))]), kinds[rand.int_max(3)])
+		}
 		for _ in 0 ..< 10 {
 			if len(g.towers) == 0 {break}
 			build_tower(rand.int_max(len(g.towers)), kinds[rand.int_max(3)])
@@ -549,6 +574,7 @@ nodes_start_at_two_and_grow_each_wave :: proc(t: ^testing.T) {
 	setup()
 	defer teardown()
 	reset_game()
+	clear(&g.landmarks)
 	g.entrance, g.base, g.base_door = TOP_ENTRANCE, TEST_BASE, TEST_DOOR
 	recompute_flow()
 
@@ -1006,6 +1032,185 @@ base_corners_are_nodes :: proc(t: ^testing.T) {
 		testing.expectf(t, node_spot(v) == next_to_base, "node spot %v", v)
 	}
 	expect_layout_consistent(t)
+}
+
+// --- Landmarks ---------------------------------------------------------------
+
+// A lake round (4,-1), up and right of the test base and clear of it.
+LAKE_MID :: [2]int{4, -1}
+
+add_lake :: proc() {
+	cells := vert_cells(LAKE_MID)
+	add_landmark(.Lake, cells[:])
+}
+
+@(test)
+landmarks_roll_within_the_rules :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+
+	counts: [LANDMARKS_MAX + 1]int
+	sizes: [LANDMARK_MAX + 1]int
+	kinds: [Landmark_Kind]int
+	for _ in 0 ..< 500 {
+		clear(&g.walls)
+		clear(&g.towers)
+		roll_map()
+		n := len(g.landmarks)
+		if !testing.expectf(t, n >= LANDMARKS_MIN && n <= LANDMARKS_MAX, "%d landmarks", n) {continue}
+		counts[n] += 1
+		for &l, i in g.landmarks {
+			cs := landmark_cells(&l)
+			if !testing.expectf(t, l.size >= LANDMARK_MIN && l.size <= LANDMARK_MAX, "landmark of %d", l.size) {continue}
+			sizes[l.size] += 1
+			kinds[l.kind] += 1
+			switch l.size {
+			case 2, 3: testing.expectf(t, l.kind != .Forest, "forest of %d", l.size)
+			case 4, 5: testing.expectf(t, l.kind != .Lake, "lake of %d", l.size)
+			case 6:    testing.expect_value(t, l.kind, Landmark_Kind.Lake)
+			}
+			if l.size == 6 {
+				// The hexagon: one vertex in the middle of all six.
+				mid := 0
+				for v in all_verts {
+					if !is_landmark_corner(v) && touches_landmark(v) {mid += 1}
+				}
+				testing.expect(t, mid >= 1, "a lake of 6 is a hexagon")
+			}
+			for c, k in cs {
+				testing.expectf(t, in_grid(c), "landmark cell %v off the board", c)
+				for d in cs[k + 1:] {testing.expectf(t, c != d, "cell %v twice", c)}
+				// A range winds along, each peak next to the one before.
+				if l.kind == .Mountain && k > 0 {
+					next_to := false
+					for s in cell_sides(c) {
+						if s.next == cs[k - 1] {next_to = true}
+					}
+					testing.expectf(t, next_to, "peak %v isn't next to the last", c)
+				}
+				for v in cell_verts(c) {
+					testing.expectf(t, border_dist(v) >= 1, "landmark on the border at %v", v)
+					testing.expectf(t, hex_dist(v - g.base) >= 3, "landmark at %v crowds the base", v)
+					for &o, j in g.landmarks {
+						if j == i {continue}
+						for oc in landmark_cells(&o) {
+							for ov in cell_verts(oc) {
+								testing.expectf(t, hex_dist(v - ov) >= 2, "landmarks touch at %v, %v", v, ov)
+							}
+						}
+					}
+				}
+			}
+			// Joined up: every cell reached from the first across shared sides.
+			reached := make([dynamic]Cell, context.temp_allocator)
+			append(&reached, cs[0])
+			for k := 0; k < len(reached); k += 1 {
+				for s in cell_sides(reached[k]) {
+					if landmark_of(s.next) == i && !slice.contains(reached[:], s.next) {append(&reached, s.next)}
+				}
+			}
+			testing.expectf(t, len(reached) == l.size, "landmark %v isn't joined up", cs)
+		}
+		expect_layout_consistent(t)
+		testing.expect(t, route_ok, "landmarks shut the base off")
+	}
+	for n in LANDMARKS_MIN ..= LANDMARKS_MAX {testing.expectf(t, counts[n] > 0, "never %d landmarks", n)}
+	for n in LANDMARK_MIN ..= LANDMARK_MAX {testing.expectf(t, sizes[n] > 0, "never a landmark of %d", n)}
+	for k in Landmark_Kind {testing.expectf(t, kinds[k] > 0, "never a %v", k)}
+}
+
+@(test)
+landmark_corners_are_nodes :: proc(t: ^testing.T) {
+	setup(nodes = 2)
+	defer teardown()
+	add_lake()
+
+	// Its corners are nodes, its middle isn't, and nothing goes inside it.
+	dirs := HEX_DIRS
+	for d, i in dirs {
+		v := LAKE_MID + d
+		testing.expectf(t, is_post(v) && is_fixed_post(v), "lake corner %v", v)
+		testing.expect_value(t, node_title(v), cstring("LAKE NODE"))
+		// Walled all round, and nothing more can be walled on it.
+		w := LAKE_MID + dirs[(i + 1) % 6]
+		testing.expectf(t, !crossable(t, v, w), "lake side %v-%v", v, w)
+		testing.expectf(t, !can_make_wall(v, w), "wall on lake side %v-%v", v, w)
+		testing.expectf(t, !can_make_wall(v, LAKE_MID), "wall inside the lake")
+	}
+	testing.expect(t, !is_post(LAKE_MID))
+	testing.expect(t, !can_place_node(LAKE_MID))
+	for c in vert_cells(LAKE_MID) {testing.expect_value(t, dist_at(c), -1)}
+	expect_valid_route(t)
+
+	// A node can join a lake corner with no way back to the base, and comes
+	// off again, since nothing hangs off it. Only nodes placed count.
+	testing.expect(t, node_spot({6, -1}))
+	testing.expect(t, place_node({6, -1}, {5, -1}))
+	testing.expect_value(t, nodes_left(), 1)
+	expect_nodes_branch_from_base(t)
+	testing.expect(t, place_node({7, -1}, {6, -1}))
+	testing.expect(t, !can_remove_node(tower_at({6, -1})), "holds up the next one")
+	testing.expect(t, remove_node(tower_at({7, -1})))
+	testing.expect(t, remove_node(tower_at({6, -1})))
+	expect_layout_consistent(t)
+}
+
+@(test)
+landmark_sides_wall_in_sectors :: proc(t: ^testing.T) {
+	setup()
+	defer teardown()
+	// A diamond: (3,-3), (4,-3), (3,-2) and (4,-3), (3,-2), (4,-2).
+	add_landmark(.Mountain, {{3, -3, 0}, {3, -3, 1}})
+	testing.expect(t, !can_make_wall({3, -3}, {4, -3}), "on its outline")
+	testing.expect(t, !can_make_wall({4, -3}, {3, -2}), "across its middle")
+
+	// The triangle below it has the diamond's bottom side; wall the other two.
+	c := Cell{3, -2, 0}
+	testing.expect(t, place_node({3, -1}, {3, -2}))
+	testing.expect(t, !is_sector(c))
+	i := buy_wall({4, -2}, {3, -1})
+	testing.expect(t, i >= 0)
+	testing.expect(t, is_sector(c))
+	testing.expect(t, buy_panel(c))
+
+	// Taking the wall down breaks it open and sells the panel.
+	testing.expect_value(t, panels_lost(nil, i), 1)
+	before, shown := g.energy, wall_remove_refund(i)
+	testing.expect(t, remove_wall(i))
+	testing.expect_value(t, g.energy, before + shown)
+	testing.expect_value(t, len(g.panels), 0)
+	testing.expect(t, !is_sector(c))
+	expect_layout_consistent(t)
+}
+
+@(test)
+towers_go_on_built_in_nodes :: proc(t: ^testing.T) {
+	setup(nodes = 2)
+	defer teardown()
+	add_lake()
+
+	// Tapping a lake corner selects it, and its popup builds a tower.
+	v := LAKE_MID + HEX_DIRS[3]
+	tap(spot(v))
+	testing.expect(t, g.selected >= 0 && g.towers[g.selected].vert == v)
+	energy := g.energy
+	tap(rect_center(build_rect(.Frost)))
+	testing.expect_value(t, g.towers[g.selected].kind, Tower_Kind.Frost)
+	testing.expect_value(t, g.energy, energy - tower_cost(.Frost))
+	testing.expect_value(t, nodes_left(), 2)
+
+	// Tapping it again finds the same entry rather than adding one.
+	select()
+	tap(spot(v))
+	testing.expect_value(t, g.selected, tower_at(v))
+	testing.expect_value(t, len(g.towers), 1)
+
+	// The base's corners too, and the walls from them still go.
+	testing.expect(t, build_tower(node_at({0, 2}), .Cannon))
+	testing.expect(t, place_node({1, 1}, {0, 2}))
+	testing.expect_value(t, nodes_left(), 1)
+	expect_layout_consistent(t)
+	expect_nodes_branch_from_base(t)
 }
 
 @(test)
@@ -1507,9 +1712,21 @@ node_popup_builds_and_removes :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(g.walls), 0)
 	testing.expect_value(t, g.selected, -1)
 
-	// Tapping a corner of the base selects nothing.
+	// A corner of the base is a node too: towers go on it, but it can't be
+	// removed. Its entry doesn't count as a node placed.
 	tap(spot({-2, 3}))
-	testing.expect_value(t, g.selected, -1)
+	testing.expect(t, g.selected >= 0 && g.towers[g.selected].vert == [2]int{-2, 3})
+	testing.expect_value(t, node_title({-2, 3}), cstring("BASE NODE"))
+	testing.expect_value(t, placed_nodes(), 0)
+	tap(rect_center(build_rect(.Pulse)))
+	testing.expect_value(t, g.towers[g.selected].kind, Tower_Kind.Pulse)
+	tap(rect_center(sell_rect()))
+	testing.expect_value(t, g.towers[g.selected].kind, Tower_Kind.Node)
+	testing.expect(t, !can_remove_node(g.selected))
+	tap(rect_center(remove_rect()))
+	testing.expect(t, g.selected >= 0 && tower_at({-2, 3}) >= 0, "a built-in node stays")
+	clear(&g.towers)
+	select()
 
 	// Wherever it is, the popup stays on screen and off its node, for a node
 	// and for a tower.

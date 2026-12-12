@@ -280,8 +280,8 @@ is_base_cell :: proc(c: Cell) -> bool {
 }
 
 // Picked once per game: the entrance anywhere on the border, the base with a
-// ring of open board around it, so enemies can get round to its door, and
-// which of its bottom sides the door is.
+// ring of open board around it, so enemies can get round to its door, which
+// of its bottom sides the door is, and the landmarks.
 roll_map :: proc() {
 	g.entrance = border_edges[rand.int_max(BORDER_COUNT)]
 	g.base_door = rand.int_max(BASE_DOOR_SIDES)
@@ -290,6 +290,14 @@ roll_map :: proc() {
 		if border_dist(g.base) < 2 {continue}
 		if rl.Vector2Distance(portal_mid(g.entrance), vertex_pos(g.base)) >= BASE_MIN_DIST {break}
 	}
+	// Landmarks always leave enemies a way in (see roll_landmarks). Should a
+	// roll ever shut them out, try again, and in the end go without.
+	for _ in 0 ..< 20 {
+		roll_landmarks()
+		recompute_flow()
+		if route_ok {return}
+	}
+	clear(&g.landmarks)
 }
 
 // Can an enemy cross this side of its cell?
@@ -306,6 +314,13 @@ recompute_flow :: proc() {
 	for i in 0 ..< 6 {
 		if i == g.base_door {continue}
 		block_edge(base_side(i))
+	}
+	for &l in g.landmarks {
+		for c in landmark_cells(&l) {
+			for s in cell_sides(c) {
+				if is_landmark_side(s.a, s.b) {block_edge(s.a, s.b)}
+			}
+		}
 	}
 	find_sectors()
 

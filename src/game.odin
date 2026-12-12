@@ -28,6 +28,7 @@ Game :: struct {
 	walls:             [dynamic]Wall,
 	sectors:           [dynamic]Cell, // triangles walled in all round (sectors.odin)
 	panels:            [dynamic]Cell, // sectors with a solar panel
+	landmarks:         [dynamic]Landmark, // mountains, lakes and forests (landmarks.odin)
 	// How many nodes the player may have on the board (see nodes_left).
 	node_cap:          int,
 	entrance:          Portal,
@@ -72,6 +73,7 @@ reset_game :: proc() {
 	clear(&g.walls)
 	clear(&g.sectors)
 	clear(&g.panels)
+	clear(&g.landmarks)
 	g.state = .Playing
 	g.energy = 120
 	g.lives = 20
