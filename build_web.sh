@@ -15,6 +15,12 @@ ODIN_ROOT=$(odin root)
 # Shown in the game's corner: the latest tag if there is one, else the commit
 # (e.g. ec72f51), with -dirty for uncommitted changes.
 VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo unknown)
+# Odin reads a -define value that looks like a number (a commit such as
+# 9891075) as one, which VERSION can't take, so start it with a letter: g, as
+# git does for the commit in a description like v1.0-2-gabc1234.
+case "$VERSION" in
+[0-9]*) VERSION="g$VERSION" ;;
+esac
 
 if ! command -v emcc >/dev/null; then
 	EMSDK_ENV="${EMSDK:-$HOME/emsdk}/emsdk_env.sh"
